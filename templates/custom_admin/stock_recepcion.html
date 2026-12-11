@@ -113,7 +113,7 @@
 					</div>
 				</div>
 
-				<!-- Color + Estilo Row -->
+				<!-- Color + Corte Row -->
 				<div class="attributes-two-col">
 					<div>
 						<div class="section-label-with-action">
@@ -126,12 +126,19 @@
 					</div>
 					<div>
 						<div class="section-label-with-action">
-							<span class="field-micro-label">Estilo / Corte</span>
-							<button type="button" class="link-quick-add" id="btn-quick-add-estilo">+ Estilo</button>
+							<span class="field-micro-label">Corte</span>
+							<button type="button" class="link-quick-add" id="btn-quick-add-estilo">+ Corte</button>
 						</div>
 						<div class="content-select" data-searchable="true">
 							{{ form.estilo }}
 						</div>
+					</div>
+				</div>
+
+				<div class="attribute-full-col">
+					<label class="field-micro-label" for="{{ form.calce.id_for_label }}">Calce / fit</label>
+					<div class="content-select" data-searchable="true">
+						{{ form.calce }}
 					</div>
 				</div>
 
@@ -276,19 +283,19 @@
 	</div>
 </div>
 
-<!-- Modal Rápido para Crear Estilo -->
+<!-- Modal Rápido para Crear Corte -->
 <div class="quick-modal" id="modal-quick-estilo" style="display: none;">
 	<div class="quick-modal-dialog" role="dialog" aria-modal="true">
 		<div class="quick-modal-header">
-			<h4>✨ Nuevo Estilo</h4>
+			<h4>✨ Nuevo Corte</h4>
 			<button type="button" class="quick-modal-close" data-close-modal="modal-quick-estilo">&times;</button>
 		</div>
 		<form id="form-quick-estilo">
 			<div class="quick-modal-body">
 				<div class="quick-modal-field">
-					<label for="quick-estilo-nombre">Nombre del Estilo *</label>
+					<label for="quick-estilo-nombre">Nombre del corte *</label>
 					<input type="text" id="quick-estilo-nombre" name="nombre"
-						placeholder="Ej: Oversize, Clásico, Slim Fit" required>
+						placeholder="Ej: Clásico, Corte Chino, Slim / Entallado" required>
 				</div>
 			</div>
 			<div class="quick-modal-footer">
@@ -369,6 +376,7 @@
 	const csrfToken = document.querySelector('[name=csrfmiddlewaretoken]').value;
 	const colorSelect = document.getElementById('{{ form.color.id_for_label }}');
 	const talleSelect = document.getElementById('{{ form.talle.id_for_label }}');
+	const calceSelect = document.getElementById('{{ form.calce.id_for_label }}');
 	const estiloSelect = document.getElementById('{{ form.estilo.id_for_label }}');
 	const tipoSelect = document.getElementById('{{ form.tipo.id_for_label }}');
 	const marcaSelect = document.getElementById('{{ form.marca.id_for_label }}');
@@ -457,6 +465,9 @@
 		currentScannedData = data;
 		if (marcaSelect && data.producto && 'marca_id' in data.producto) {
 			marcaSelect.value = data.producto.marca_id || '';
+		}
+		if (calceSelect && data.producto && 'calce' in data.producto) {
+			calceSelect.value = data.producto.calce || '';
 		}
 		autoSelectVariantWithStock();
 		syncSelectedStockId();
@@ -707,7 +718,7 @@
 			row.innerHTML = `
 				<div class="recent-scan-info">
 					<div class="recent-scan-name">${item.nombre} (Talle ${item.talle_abbr})</div>
-					<div class="recent-scan-details">${item.color_nombre} • ${item.estilo_nombre || 'Estándar'} • hace ${item.timeAgo}</div>
+					<div class="recent-scan-details">${item.color_nombre} • ${item.estilo_nombre || 'Sin corte'} • hace ${item.timeAgo}</div>
 				</div>
 				<div class="recent-scan-actions">
 					<span class="badge-scan-added">+${item.cantidad} u.</span>

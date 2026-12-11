@@ -36,6 +36,11 @@
 					</th>
 					{% for celda in row.celdas %}
 					<td class="color-col">
+						{% if read_only %}
+						<span class="stock-cell stock-cell-readonly{% if celda.stock == 0 %} is-empty{% endif %}">
+							{{ celda.stock }}
+						</span>
+						{% else %}
 						<input
 							type="number"
 							min="0"
@@ -48,6 +53,7 @@
 							data-col-index="{{ forloop.counter0 }}"
 							aria-label="Stock {{ row.talle.nombre }} color {{ celda.color.nombre }}"
 						>
+						{% endif %}
 					</td>
 					{% endfor %}
 					<td class="total-col"><span class="row-total" data-row-index="{{ forloop.counter0 }}">{{ row.total }}</span></td>
@@ -74,6 +80,7 @@
 	{% endif %}
 </div>
 
+{% if not read_only or render_styles %}
 <style>
 	.stock-matrix-wrap {
 		background: #fff;
@@ -211,6 +218,9 @@
 		color: #94a3b8;
 		font-weight: 500;
 	}
+	.stock-cell-readonly {
+		display: inline-block;
+	}
 	.stock-matrix-table .total-col {
 		background: #f8fafc;
 		font-weight: 800;
@@ -254,7 +264,9 @@
 		}
 	}
 </style>
+{% endif %}
 
+{% if not read_only %}
 <script>
 	(function () {
 		document.querySelectorAll('.stock-matrix-wrap').forEach(function (wrap) {
@@ -298,3 +310,4 @@
 		});
 	})();
 </script>
+{% endif %}

@@ -430,18 +430,18 @@
                             </div>
                         </div>
                         <div class="col-sm-3">
-                            <label class="form-label small mb-1">Estilo</label>
+                            <label class="form-label small mb-1">Corte</label>
                             <div class="d-flex align-items-center gap-1">
                                 <div class="content-select" data-searchable="true">
                                     <select id="custom-estilo" class="form-select">
-                                        <option value="">-- Estilo --</option>
+                                        <option value="">-- Corte --</option>
                                         {% for e in estilos %}
                                         <option value="{{ e.nombre }}">{{ e.nombre }}</option>
                                         {% endfor %}
                                     </select>
                                 </div>
                                 <button type="button" class="btn btn-outline-secondary btn-sm btn-quick-add" data-kind="estilo"
-                                    title="Agregar estilo">
+                                    title="Agregar corte">
                                     <i class="fas fa-plus"></i>
                                 </button>
                             </div>
@@ -674,7 +674,7 @@
                 if (item.marca) lines.push(`MARCA:${clean(item.marca).slice(0, 20)}`);
                 if (item.color) lines.push(`COL:${clean(item.color).slice(0, 15)}`);
                 if (item.talle) lines.push(`T:${clean(item.talle).slice(0, 10)}`);
-                if (item.estilo) lines.push(`EST:${clean(item.estilo).slice(0, 18)}`);
+                if (item.estilo) lines.push(`CORTE:${clean(item.estilo).slice(0, 18)}`);
                 if (item.tipo) lines.push(`TIPO:${clean(item.tipo).slice(0, 18)}`);
                 if (item.precio !== null && item.precio !== undefined && item.precio !== '') {
                     lines.push(`$:${formatPrice(item.precio)}`);
@@ -797,7 +797,7 @@
                 marca: 'Carlo Magno',
                 color: 'Negro',
                 talle: 'M',
-                estilo: 'Oversize',
+                estilo: 'Slim / Entallado',
                 tipo: 'Algodón',
             });
 
@@ -1294,7 +1294,7 @@
         document.querySelectorAll('.btn-quick-add').forEach(btn => {
             btn.addEventListener('click', async () => {
                 const kind = btn.dataset.kind;
-                const labels = { talle: 'Nuevo Talle (ej. XL)', estilo: 'Nuevo Estilo', tipo: 'Nuevo Tipo de tela' };
+                const labels = { talle: 'Nuevo Talle (ej. XL)', estilo: 'Nuevo Corte', tipo: 'Nuevo Tipo de tela' };
                 const urls = {
                     talle: "{% url 'api_agregar_talle' %}",
                     estilo: "{% url 'api_agregar_estilo' %}",
@@ -1346,7 +1346,7 @@
         });
 
         document.getElementById('btn-renew-all-codes').addEventListener('click', async () => {
-            if (!confirm('¿Renovar solo los códigos de productos que tienen "(ver)" según el criterio actual (Nombre + Estilo + Tipo)?')) {
+            if (!confirm('¿Renovar solo los códigos de productos que tienen "(ver)" según el criterio actual (Nombre + Corte + Tipo)?')) {
                 return;
             }
             const btn = document.getElementById('btn-renew-all-codes');

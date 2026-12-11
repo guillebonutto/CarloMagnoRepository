@@ -23,6 +23,7 @@ from django.conf.urls.static import static
 from productos.views import producto_list, home, producto_detail
 from contact.views import contact
 from custom_admin import views as admin_views
+from custom_admin import pos_views
 from custom_admin.forms import StaffPasswordResetForm
 from productos import cart_views
 from productos import cliente_auth
@@ -94,6 +95,11 @@ urlpatterns = [
     path('panel/categorias/agregar/', admin_views.agregar_categoria, name='agregar_categoria'),
     path('panel/categorias/<int:pk>/editar/', admin_views.editar_categoria, name='editar_categoria'),
     path('panel/categorias/<int:pk>/eliminar/', admin_views.eliminar_categoria, name='eliminar_categoria'),
+
+    # Ventas, pedidos y cupones
+    path('panel/ventas/', admin_views.ventas_panel, name='ventas_panel'),
+    path('panel/pedidos/', admin_views.pedidos_panel, name='pedidos_panel'),
+    path('panel/cupones/', admin_views.cupones_panel, name='cupones_panel'),
     
     # Colores
     path('panel/colores/', admin_views.colores, name='colores'),
@@ -113,7 +119,7 @@ urlpatterns = [
     path('panel/talles/<int:pk>/editar/', admin_views.editar_talle, name='editar_talle'),
     path('panel/talles/<int:pk>/eliminar/', admin_views.eliminar_talle, name='eliminar_talle'),
 
-    # Estilos
+    # Cortes
     path('panel/estilos/', admin_views.estilos, name='estilos'),
     path('panel/estilos/agregar/', admin_views.agregar_estilo, name='agregar_estilo'),
     path('panel/estilos/<int:pk>/editar/', admin_views.editar_estilo, name='editar_estilo'),
@@ -127,6 +133,9 @@ urlpatterns = [
 
     # Clientes
     path('panel/clientes/', admin_views.clientes, name='clientes'),
+    path('panel/proveedores/', admin_views.proveedores_panel, name='proveedores_panel'),
+    path('panel/vendedores-tarjetas/', admin_views.vendedores_tarjetas_panel, name='vendedores_tarjetas_panel'),
+    path('panel/caja-promos/', admin_views.caja_promos_panel, name='caja_promos_panel'),
     path('panel/clientes/agregar/', admin_views.agregar_cliente, name='agregar_cliente'),
     path('panel/clientes/<int:pk>/editar/', admin_views.editar_cliente, name='editar_cliente'),
     path('panel/clientes/<int:pk>/eliminar/', admin_views.eliminar_cliente, name='eliminar_cliente'),
@@ -205,6 +214,19 @@ urlpatterns = [
     path('panel/etiquetas/api/renovar-todos/', admin_views.api_renovar_todos_codigos, name='api_renovar_todos_codigos'),
     path('health/', admin_views.health_check, name='health_check'),
     path('importar-datos-maestros/', admin_views.importar_datos_maestros, name='importar_datos'),
+    # API de sincronización offline/online (.exe <-> Web)
+    path('api/sync/push/', __import__('custom_admin.sync_views', fromlist=['api_sync_push']).api_sync_push, name='api_sync_push'),
+    path('api/sync/pull/', __import__('custom_admin.sync_views', fromlist=['api_sync_pull']).api_sync_pull, name='api_sync_pull'),
+    path('api/sync/catalogo/', __import__('custom_admin.sync_views', fromlist=['api_sync_catalogo']).api_sync_catalogo, name='api_sync_catalogo'),
+    path('api/sync/pos/', __import__('custom_admin.sync_views', fromlist=['api_sync_pos']).api_sync_pos, name='api_sync_pos'),
+
+    # POS web en vivo (consulta la BD principal, sin archivos SQLite locales)
+    path('pos/', pos_views.pos_app, name='pos_app'),
+    path('pos/api/catalogo/', pos_views.api_catalogo, name='pos_api_catalogo'),
+    path('pos/api/resumen/', pos_views.api_resumen, name='pos_api_resumen'),
+    path('pos/api/ventas/', pos_views.api_registrar_venta, name='pos_api_ventas'),
+    path('pos/api/caja/', pos_views.api_caja, name='pos_api_caja'),
+    path('pos/api/caja/registrar/', pos_views.api_caja_registrar, name='pos_api_caja_registrar'),
 ] + static(settings.STATIC_URL, document_root=settings.STATIC_ROOT)
 
 if settings.DEBUG:

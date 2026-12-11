@@ -140,6 +140,9 @@
         font-size: 0.8rem;
         font-weight: 700;
         text-decoration: none;
+        border: 0;
+        font-family: inherit;
+        cursor: pointer;
     }
     .stock-total-badge:hover {
         background: #fee2e2;
@@ -148,6 +151,70 @@
     .stock-total-badge.is-empty {
         background: #f1f5f9;
         color: #94a3b8;
+    }
+    .product-expand-button {
+        width: 30px;
+        height: 30px;
+        padding: 0;
+        border: 1px solid #dbe3ee;
+        border-radius: 50%;
+        background: #fff;
+        color: #475569;
+        transition: transform 0.2s ease, background 0.2s ease;
+    }
+    .product-expand-button:hover {
+        background: #f1f5f9;
+    }
+    .product-expand-button[aria-expanded="true"] {
+        transform: rotate(180deg);
+    }
+    .product-details-cell {
+        padding: 18px !important;
+        background: #f8fafc;
+    }
+    .product-details-panel {
+        padding: 18px;
+        border: 1px solid #e2e8f0;
+        border-radius: 12px;
+        background: #fff;
+    }
+    .product-details-grid {
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+        gap: 10px;
+    }
+    .product-detail-item {
+        padding: 10px 12px;
+        border: 1px solid #e2e8f0;
+        border-radius: 9px;
+    }
+    .product-detail-item span {
+        display: block;
+        margin-bottom: 3px;
+        color: #64748b;
+        font-size: 0.68rem;
+        font-weight: 700;
+        letter-spacing: 0.04em;
+        text-transform: uppercase;
+    }
+    .product-detail-item strong {
+        color: #0f172a;
+        font-size: 0.9rem;
+    }
+    .product-details-description {
+        margin: 12px 0 0;
+        color: #334155;
+        white-space: pre-line;
+    }
+    .product-variants {
+        margin-top: 16px;
+    }
+    .product-variants h3 {
+        margin-bottom: 8px;
+        color: #475569;
+        font-size: 0.82rem;
+        font-weight: 700;
+        text-transform: uppercase;
     }
 </style>
 {% endblock %}
@@ -164,7 +231,7 @@
 
     <!-- Barra de Filtros -->
     <div class="filters-bar">
-        <form method="GET" class="d-flex gap-2">
+        <form method="GET" class="d-flex flex-wrap gap-2">
             <!-- Mantener el orden al filtrar -->
             <input type="hidden" name="sort" value="{{ current_sort }}">
             <input type="hidden" name="direction" value="{{ current_direction }}">
@@ -175,6 +242,13 @@
                 value="{{ search_query }}"
                 placeholder="Buscar por código o nombre"
                 aria-label="Buscar productos por código o nombre"
+            >
+            <input
+                type="search"
+                name="codigo"
+                value="{{ codigo_query }}"
+                placeholder="Filtrar por código"
+                aria-label="Filtrar productos por código"
             >
             
             <select name="categoria">
@@ -192,7 +266,7 @@
             </select>
             
             <button type="submit"><i class="fas fa-filter me-1"></i> Filtrar</button>
-            {% if current_cat or current_marca or search_query %}
+            {% if current_cat or current_marca or search_query or codigo_query %}
             <a href="{% url 'admin_productos' %}" class="btn btn-sm btn-outline-secondary d-flex align-items-center" style="padding: 8px 12px;">Limpiar</a>
             {% endif %}
         </form>
@@ -205,38 +279,38 @@
 				<tr>
 					<th style="width: 80px;"><span>Imagen</span></th>
 					<th>
-                        <a href="?sort=nombre&direction={% if current_sort == 'nombre' and current_direction == 'asc' %}desc{% else %}asc{% endif %}{% if current_cat %}&categoria={{ current_cat }}{% endif %}{% if current_marca %}&marca={{ current_marca }}{% endif %}{% if search_query %}&buscar={{ search_query|urlencode }}{% endif %}"
+                        <a href="?sort=nombre&direction={% if current_sort == 'nombre' and current_direction == 'asc' %}desc{% else %}asc{% endif %}{% if current_cat %}&categoria={{ current_cat }}{% endif %}{% if current_marca %}&marca={{ current_marca }}{% endif %}{% if search_query %}&buscar={{ search_query|urlencode }}{% endif %}{% if codigo_query %}&codigo={{ codigo_query|urlencode }}{% endif %}"
                            class="sortable {% if current_sort == 'nombre' %}{{ current_direction }}{% endif %}">
                            Nombre
                         </a>
                     </th>
 					<th>
-                        <a href="?sort=categoria&direction={% if current_sort == 'categoria' and current_direction == 'asc' %}desc{% else %}asc{% endif %}{% if current_cat %}&categoria={{ current_cat }}{% endif %}{% if current_marca %}&marca={{ current_marca }}{% endif %}{% if search_query %}&buscar={{ search_query|urlencode }}{% endif %}"
+                        <a href="?sort=categoria&direction={% if current_sort == 'categoria' and current_direction == 'asc' %}desc{% else %}asc{% endif %}{% if current_cat %}&categoria={{ current_cat }}{% endif %}{% if current_marca %}&marca={{ current_marca }}{% endif %}{% if search_query %}&buscar={{ search_query|urlencode }}{% endif %}{% if codigo_query %}&codigo={{ codigo_query|urlencode }}{% endif %}"
                            class="sortable {% if current_sort == 'categoria' %}{{ current_direction }}{% endif %}">
                            Categoría
                         </a>
                     </th>
 					<th>
-                        <a href="?sort=marca&direction={% if current_sort == 'marca' and current_direction == 'asc' %}desc{% else %}asc{% endif %}{% if current_cat %}&categoria={{ current_cat }}{% endif %}{% if current_marca %}&marca={{ current_marca }}{% endif %}{% if search_query %}&buscar={{ search_query|urlencode }}{% endif %}"
+                        <a href="?sort=marca&direction={% if current_sort == 'marca' and current_direction == 'asc' %}desc{% else %}asc{% endif %}{% if current_cat %}&categoria={{ current_cat }}{% endif %}{% if current_marca %}&marca={{ current_marca }}{% endif %}{% if search_query %}&buscar={{ search_query|urlencode }}{% endif %}{% if codigo_query %}&codigo={{ codigo_query|urlencode }}{% endif %}"
                            class="sortable {% if current_sort == 'marca' %}{{ current_direction }}{% endif %}">
                            Marca
                         </a>
                     </th>
 					<th>
-                        <a href="?sort=precio&direction={% if current_sort == 'precio' and current_direction == 'asc' %}desc{% else %}asc{% endif %}{% if current_cat %}&categoria={{ current_cat }}{% endif %}{% if current_marca %}&marca={{ current_marca }}{% endif %}{% if search_query %}&buscar={{ search_query|urlencode }}{% endif %}"
+                        <a href="?sort=precio&direction={% if current_sort == 'precio' and current_direction == 'asc' %}desc{% else %}asc{% endif %}{% if current_cat %}&categoria={{ current_cat }}{% endif %}{% if current_marca %}&marca={{ current_marca }}{% endif %}{% if search_query %}&buscar={{ search_query|urlencode }}{% endif %}{% if codigo_query %}&codigo={{ codigo_query|urlencode }}{% endif %}"
                            class="sortable {% if current_sort == 'precio' %}{{ current_direction }}{% endif %}">
                            Precio
                         </a>
                     </th>
 					<th>
-                        <a href="?sort=stock&direction={% if current_sort == 'stock' and current_direction == 'desc' %}asc{% else %}desc{% endif %}{% if current_cat %}&categoria={{ current_cat }}{% endif %}{% if current_marca %}&marca={{ current_marca }}{% endif %}{% if search_query %}&buscar={{ search_query|urlencode }}{% endif %}"
+                        <a href="?sort=stock&direction={% if current_sort == 'stock' and current_direction == 'desc' %}asc{% else %}desc{% endif %}{% if current_cat %}&categoria={{ current_cat }}{% endif %}{% if current_marca %}&marca={{ current_marca }}{% endif %}{% if search_query %}&buscar={{ search_query|urlencode }}{% endif %}{% if codigo_query %}&codigo={{ codigo_query|urlencode }}{% endif %}"
                            class="sortable {% if current_sort == 'stock' %}{{ current_direction }}{% endif %}">
                            Stock
                         </a>
                     </th>
                     <th class="text-center"><span>Estado</span></th>
 					<th>
-                        <a href="?sort=fecha&direction={% if current_sort == 'fecha' and current_direction == 'asc' %}desc{% else %}asc{% endif %}{% if current_cat %}&categoria={{ current_cat }}{% endif %}{% if current_marca %}&marca={{ current_marca }}{% endif %}{% if search_query %}&buscar={{ search_query|urlencode }}{% endif %}"
+                        <a href="?sort=fecha&direction={% if current_sort == 'fecha' and current_direction == 'asc' %}desc{% else %}asc{% endif %}{% if current_cat %}&categoria={{ current_cat }}{% endif %}{% if current_marca %}&marca={{ current_marca }}{% endif %}{% if search_query %}&buscar={{ search_query|urlencode }}{% endif %}{% if codigo_query %}&codigo={{ codigo_query|urlencode }}{% endif %}"
                            class="sortable {% if current_sort == 'fecha' %}{{ current_direction }}{% endif %}">
                            Fecha
                         </a>
@@ -258,14 +332,40 @@
 						<div class="product-img-placeholder">📦</div>
 						{% endif %}
 					</td>
-					<td class="align-middle"><strong>{{ producto.nombre }}</strong></td>
-					<td class="align-middle"><span class="badge bg-light text-dark">{{ producto.categoria.nombre }}</span></td>
+					<td class="align-middle">
+                        <div class="d-flex align-items-center gap-2">
+                            <button
+                                type="button"
+                                class="product-expand-button"
+                                aria-expanded="{% if expand_product_details %}true{% else %}false{% endif %}"
+                                aria-controls="producto-detalle-{{ producto.id }}"
+                                aria-label="{% if expand_product_details %}Contraer{% else %}Expandir{% endif %} detalle de {{ producto.nombre }}"
+                                data-product-name="{{ producto.nombre }}"
+                                data-toggle-label="detalle"
+                                data-product-details-toggle
+                            >
+                                <i class="fas fa-chevron-down" aria-hidden="true"></i>
+                            </button>
+                            <strong>{{ producto.nombre }}</strong>
+                        </div>
+                    </td>
+					<td class="align-middle"><span class="badge bg-light text-dark">{{ producto.categoria|default:"—" }}</span></td>
 					<td class="align-middle">{{ producto.marca.nombre|default:"Sin marca" }}</td>
 					<td class="align-middle"><strong>${{ producto.precio }}</strong></td>
 					<td class="align-middle">
-						<a href="{% url 'detalle_producto' producto.id %}" class="stock-total-badge {% if producto.stock_total == 0 %}is-empty{% endif %}" title="Ver stock por color y talle">
+						<button
+                            type="button"
+                            class="stock-total-badge {% if producto.stock_total == 0 %}is-empty{% endif %}"
+                            aria-expanded="{% if expand_product_details %}true{% else %}false{% endif %}"
+                            aria-controls="producto-detalle-{{ producto.id }}"
+                            aria-label="{% if expand_product_details %}Contraer{% else %}Expandir{% endif %} detalle y stock de {{ producto.nombre }}"
+                            data-product-name="{{ producto.nombre }}"
+                            data-toggle-label="detalle y stock"
+                            data-product-details-toggle
+                            title="Expandir o contraer detalle y stock por color y talle"
+                        >
 							{{ producto.stock_total|default:0 }} u.
-						</a>
+						</button>
 					</td>
                     <td class="align-middle text-center">
                         <label class="switch">
@@ -291,6 +391,26 @@
                         </div>
 					</td>
 				</tr>
+                <tr id="producto-detalle-{{ producto.id }}"{% if not expand_product_details %} hidden{% endif %}>
+                    <td colspan="9" class="product-details-cell">
+                        <section class="product-details-panel" aria-label="Detalle de {{ producto.nombre }}">
+                            <div class="product-details-grid">
+                                <div class="product-detail-item"><span>Código</span><strong>{{ producto.codigo|default:"Sin código" }}</strong></div>
+                                <div class="product-detail-item"><span>Categoría / subcategoría</span><strong>{{ producto.categoria|default:"—" }}</strong></div>
+                                <div class="product-detail-item"><span>Marca</span><strong>{{ producto.marca.nombre|default:"—" }}</strong></div>
+                                <div class="product-detail-item"><span>Calce / fit</span><strong>{{ producto.get_calce_display|default:"—" }}</strong></div>
+                                <div class="product-detail-item"><span>Corte</span><strong>{{ producto.estilo.nombre|default:"—" }}</strong></div>
+                                <div class="product-detail-item"><span>Tipo de tela</span><strong>{{ producto.tipo.nombre|default:"—" }}</strong></div>
+                                <div class="product-detail-item"><span>Precio</span><strong>${{ producto.precio }}</strong></div>
+                                <div class="product-detail-item"><span>Estado</span><strong>{% if producto.esta_activo %}Activo{% else %}Inactivo{% endif %}</strong></div>
+                            </div>
+                            {% if producto.descripcion %}
+                            <p class="product-details-description"><strong>Descripción:</strong> {{ producto.descripcion }}</p>
+                            {% endif %}
+                            {% include 'custom_admin/includes/producto_stock_matrix.html' with rows=producto.stock_matrix.rows colores=producto.stock_matrix.colores totales_color=producto.stock_matrix.totales_color stock_total=producto.stock_matrix.stock_total variant_count=producto.stock_matrix.variant_count read_only=True render_styles=forloop.first %}
+                        </section>
+                    </td>
+                </tr>
 				{% endfor %}
 			</tbody>
 		</table>
@@ -344,6 +464,23 @@ document.addEventListener('DOMContentLoaded', function() {
                 this.checked = !isChecked; // Revertir
                 label.textContent = !isChecked ? 'Activo' : 'Inactivo';
             });
+        });
+    });
+
+    document.querySelectorAll('[data-product-details-toggle]').forEach(button => {
+        button.addEventListener('click', function() {
+            const controlsId = this.getAttribute('aria-controls');
+            const details = document.getElementById(controlsId);
+            const isExpanded = this.getAttribute('aria-expanded') === 'true';
+            const expanded = !isExpanded;
+            document.querySelectorAll(`[aria-controls="${controlsId}"]`).forEach(control => {
+                control.setAttribute('aria-expanded', String(expanded));
+                control.setAttribute(
+                    'aria-label',
+                    `${expanded ? 'Contraer' : 'Expandir'} ${control.dataset.toggleLabel} de ${control.dataset.productName}`
+                );
+            });
+            details.hidden = !expanded;
         });
     });
 });

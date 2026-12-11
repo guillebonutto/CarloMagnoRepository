@@ -26,6 +26,7 @@ class ProductoForm(forms.ModelForm):
             'precio',
             'categoria',
             'marca',
+            'calce',
             'estilo',
             'tipo',
             'imagen',
@@ -37,6 +38,19 @@ class ProductoForm(forms.ModelForm):
         self.fields['colores'].label_from_instance = lambda obj: obj.hex_code
         self.fields['colores'].queryset = Color.objects.order_by('order', 'nombre')
         self.fields['talles'].queryset = Talle.objects.order_by('order', 'nombre')
+        self.fields['categoria'].label = 'Categoría / subcategoría'
+        self.fields['categoria'].help_text = (
+            'Elegí la pieza, por ejemplo: Sastrería > Pantalones.'
+        )
+        self.fields['calce'].help_text = (
+            'Recto: cae derecho. Semichupín: ajustado sin apretar. '
+            'Chupín: bien ajustado. Holgado: más amplio. '
+            'Pinzado: uno o dos pliegues delanteros.'
+        )
+        self.fields['estilo'].label = 'Corte (opcional)'
+        self.fields['estilo'].help_text = (
+            'Moldería del producto: Clásico, Corte Chino o Slim / Entallado.'
+        )
         estilo_filter = Q(esta_activo=True)
         if self.instance.estilo_id:
             estilo_filter |= Q(pk=self.instance.estilo_id)
@@ -100,13 +114,18 @@ class IngresoStockPorLectorForm(forms.Form):
         label='Talle',
         queryset=Talle.objects.filter(esta_activo=True).order_by('order', 'nombre'),
     )
+    calce = forms.ChoiceField(
+        label='Calce / fit',
+        choices=[('', '---------'), *Producto.CALCE_CHOICES],
+        required=False,
+    )
     marca = forms.ModelChoiceField(
         label='Marca',
         queryset=Marca.objects.all().order_by('nombre'),
         required=False,
     )
     estilo = forms.ModelChoiceField(
-        label='Estilo',
+        label='Corte (opcional)',
         queryset=Estilo.objects.filter(esta_activo=True).order_by('order', 'nombre'),
         required=False,
     )

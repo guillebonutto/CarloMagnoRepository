@@ -108,9 +108,10 @@
 	</div>
 
 	<div class="detail-grid">
-		<div class="detail-card"><span>Categoría</span><strong>{{ producto.categoria.nombre|default:"—" }}</strong></div>
+		<div class="detail-card"><span>Categoría / subcategoría</span><strong>{{ producto.categoria|default:"—" }}</strong></div>
 		<div class="detail-card"><span>Marca</span><strong>{{ producto.marca.nombre|default:"—" }}</strong></div>
-		<div class="detail-card"><span>Estilo</span><strong>{{ producto.estilo.nombre|default:"—" }}</strong></div>
+		<div class="detail-card"><span>Calce / fit</span><strong>{{ producto.get_calce_display|default:"—" }}</strong></div>
+		<div class="detail-card"><span>Corte</span><strong>{{ producto.estilo.nombre|default:"—" }}</strong></div>
 		<div class="detail-card"><span>Tipo de tela</span><strong>{{ producto.tipo.nombre|default:"—" }}</strong></div>
 		<div class="detail-card"><span>Precio</span><strong>${{ producto.precio }}</strong></div>
 		<div class="detail-card">

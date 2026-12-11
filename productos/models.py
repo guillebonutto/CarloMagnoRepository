@@ -75,8 +75,8 @@ class Estilo(models.Model):
     esta_activo = models.BooleanField(default=True, verbose_name='Está activo')
 
     class Meta:
-        verbose_name = 'Estilo'
-        verbose_name_plural = 'Estilos'
+        verbose_name = 'Corte'
+        verbose_name_plural = 'Cortes'
         ordering = ['order', 'nombre']
 
     def __str__(self):
@@ -118,6 +118,14 @@ class Marca(models.Model):
 
 
 class Producto(models.Model):
+    CALCE_CHOICES = (
+        ('RECTO', 'Recto (Regular / Straight)'),
+        ('SEMICHUPIN', 'Semichupín (Slim Fit)'),
+        ('CHUPIN', 'Chupín (Skinny)'),
+        ('HOLGADO', 'Holgado (Relaxed / Loose)'),
+        ('PINZADO', 'Pinzado (Pleated)'),
+    )
+
     codigo = models.CharField(
         max_length=50,
         unique=True,
@@ -133,6 +141,13 @@ class Producto(models.Model):
         validators=[MinValueValidator(0)],
         verbose_name='Precio'
     )
+    costo_actual = models.DecimalField(
+        max_digits=10,
+        decimal_places=2,
+        default=0,
+        validators=[MinValueValidator(0)],
+        verbose_name='Costo Actual'
+    )
     categoria = models.ForeignKey(
         Categoria, 
         on_delete=models.SET_NULL, 
@@ -141,13 +156,20 @@ class Producto(models.Model):
         related_name='productos',
         verbose_name='Categoría'
     )
+    calce = models.CharField(
+        max_length=10,
+        choices=CALCE_CHOICES,
+        blank=True,
+        default='',
+        verbose_name='Calce / fit',
+    )
     estilo = models.ForeignKey(
         Estilo,
         on_delete=models.SET_NULL,
         null=True,
         blank=True,
         related_name='productos',
-        verbose_name='Estilo',
+        verbose_name='Corte',
     )
     tipo = models.ForeignKey(
         Tipo,
@@ -590,6 +612,8 @@ class MetaMensual(models.Model):
         return f"Metas {self.mes}/{self.año}"
 
 
+import uuid
+
 class RegistroVisita(models.Model):
     fecha = models.DateField(db_index=True, verbose_name='Fecha')
     visitas = models.PositiveIntegerField(default=0, verbose_name='Cantidad de Visitas')
@@ -598,8 +622,276 @@ class RegistroVisita(models.Model):
     class Meta:
         verbose_name = 'Registro de Visita'
         verbose_name_plural = 'Registros de Visitas'
+
+
+class MovimientoStock(models.Model):
+    """Cola de movimientos de stock para sincronización offline/online entre .exe y web."""
+    ORIGEN_CHOICES = [
+        ('local', 'App Windows (.exe)'),
+        ('web', 'Tienda Web'),
+    ]
+
+    external_id = models.UUIDField(default=uuid.uuid4, unique=True, editable=False)
+    producto_codigo = models.CharField(max_length=50, db_index=True)
+    color_nombre = models.CharField(max_length=50, blank=True, default='')
+    talle_abbr = models.CharField(max_length=20, blank=True, default='')
+    delta = models.IntegerField(help_text='Variación de stock (+ingreso, -venta)')
+    motivo = models.CharField(max_length=120, blank=True, default='')
+    origen = models.CharField(max_length=10, choices=ORIGEN_CHOICES, default='local')
+    sincronizado = models.BooleanField(default=False, db_index=True)
+    created_at = models.DateTimeField(auto_now_add=True, db_index=True)
+
+    class Meta:
+        verbose_name = 'Movimiento de Stock'
+        verbose_name_plural = 'Movimientos de Stock'
+        ordering = ['created_at']
+
+    def __str__(self):
+        return f"{self.producto_codigo} ({self.delta:+d}) [{self.origen}]"
+
+
+class Proveedor(models.Model):
+    nombre = models.CharField(max_length=120, unique=True)
+    telefono = models.CharField(max_length=40, blank=True, default='')
+    email = models.EmailField(blank=True, default='')
+    cuit = models.CharField(max_length=20, blank=True, default='')
+    notas = models.TextField(blank=True, default='')
+    activo = models.BooleanField(default=True)
+
+    class Meta:
+        verbose_name = 'Proveedor'
+        verbose_name_plural = 'Proveedores'
+        ordering = ['nombre']
+
+    def __str__(self):
+        return self.nombre
+
+
+class Venta(models.Model):
+    """Venta unificada POS / Facturación interna con costo histórico y margen."""
+    TIPO_COMPROBANTE = [
+        ('TICKET', 'Ticket Interno'),
+        ('FACTURA_INT', 'Factura Interna'),
+        ('PRESUPUESTO', 'Presupuesto'),
+        ('NC', 'Nota de Crédito'),
+    ]
+    MEDIO_PAGO = [
+        ('EFECTIVO', 'Efectivo'),
+        ('DEBITO', 'Tarjeta Débito'),
+        ('CREDITO', 'Tarjeta Crédito'),
+        ('TRANSFERENCIA', 'Transferencia'),
+        ('MP', 'Mercado Pago'),
+        ('CTA_CTE', 'Cuenta Corriente'),
+    ]
+
+    external_id = models.UUIDField(default=uuid.uuid4, unique=True, editable=False)
+    numero = models.CharField(max_length=30, unique=True, blank=True)
+    tipo_comprobante = models.CharField(max_length=15, choices=TIPO_COMPROBANTE, default='TICKET')
+    cliente = models.ForeignKey(Cliente, on_delete=models.SET_NULL, null=True, blank=True, related_name='ventas_pos')
+    vendedor = models.ForeignKey('auth.User', on_delete=models.SET_NULL, null=True, blank=True)
+    medio_pago = models.CharField(max_length=20, choices=MEDIO_PAGO, default='EFECTIVO')
+    subtotal = models.DecimalField(max_digits=12, decimal_places=2, default=0)
+    descuento = models.DecimalField(max_digits=12, decimal_places=2, default=0)
+    total = models.DecimalField(max_digits=12, decimal_places=2, default=0)
+    costo_total_historico = models.DecimalField(max_digits=12, decimal_places=2, default=0)
+    margen_bruto = models.DecimalField(max_digits=12, decimal_places=2, default=0)
+    cae = models.CharField(max_length=30, blank=True, default='', help_text='Reservado para integración ARCA')
+    estado = models.CharField(
+        max_length=15,
+        choices=[('COBRADA', 'Cobrada'), ('SUSPENDIDA', 'Suspendida'), ('PRESUPUESTO', 'Presupuesto'), ('ANULADA', 'Anulada')],
+        default='COBRADA',
+        db_index=True,
+    )
+    estado_fiscal = models.CharField(
+        max_length=20,
+        choices=[('INTERNA', 'Venta Interna'), ('PENDIENTE_ARCA', 'Pendiente ARCA'), ('AUTORIZADA_ARCA', 'Autorizada ARCA')],
+        default='INTERNA',
+    )
+    sincronizado = models.BooleanField(default=False, db_index=True)
+    fecha = models.DateTimeField(auto_now_add=True, db_index=True)
+
+    class Meta:
+        verbose_name = 'Venta'
+        verbose_name_plural = 'Ventas'
         ordering = ['-fecha']
 
     def __str__(self):
-        return f"{self.fecha}: {self.visitas} visitas"
+        return f"{self.tipo_comprobante} {self.numero or self.id} (${self.total})"
+
+
+class VentaItem(models.Model):
+    venta = models.ForeignKey(Venta, related_name='items', on_delete=models.CASCADE)
+    producto = models.ForeignKey(Producto, on_delete=models.SET_NULL, null=True)
+    color = models.ForeignKey(Color, on_delete=models.SET_NULL, null=True, blank=True)
+    talle = models.ForeignKey(Talle, on_delete=models.SET_NULL, null=True, blank=True)
+    cantidad = models.PositiveIntegerField(default=1)
+    precio_unitario = models.DecimalField(max_digits=10, decimal_places=2)
+    costo_unitario_historico = models.DecimalField(max_digits=10, decimal_places=2, default=0)
+    subtotal = models.DecimalField(max_digits=12, decimal_places=2)
+
+    def __str__(self):
+        return f"{self.cantidad}x {self.producto.nombre if self.producto else 'Producto'}"
+
+
+class VentaPago(models.Model):
+    """Pagos asociados a una venta (soporta pagos combinados)."""
+    venta = models.ForeignKey(Venta, related_name='pagos', on_delete=models.CASCADE)
+    medio_pago = models.CharField(max_length=20, choices=Venta.MEDIO_PAGO, default='EFECTIVO')
+    monto = models.DecimalField(max_digits=12, decimal_places=2)
+    fecha = models.DateTimeField(auto_now_add=True)
+
+    def __str__(self):
+        return f"{self.medio_pago}: ${self.monto}"
+
+
+class RubroCaja(models.Model):
+    TIPO_CHOICES = [('INGRESO', 'Ingreso'), ('EGRESO', 'Egreso')]
+    nombre = models.CharField(max_length=80)
+    tipo = models.CharField(max_length=10, choices=TIPO_CHOICES, default='EGRESO')
+
+    class Meta:
+        verbose_name = 'Rubro de Caja'
+        verbose_name_plural = 'Rubros de Caja'
+        ordering = ['tipo', 'nombre']
+
+    def __str__(self):
+        return f"{self.nombre} ({self.tipo})"
+
+
+class MovimientoCaja(models.Model):
+    """Flujo de caja y tesorería vinculado automáticamente a ventas y gastos."""
+    TIPO_CHOICES = [
+        ('INGRESO', 'Ingreso'),
+        ('EGRESO', 'Egreso / Gasto'),
+    ]
+
+    external_id = models.UUIDField(default=uuid.uuid4, unique=True, editable=False)
+    tipo = models.CharField(max_length=10, choices=TIPO_CHOICES)
+    rubro = models.ForeignKey(RubroCaja, on_delete=models.SET_NULL, null=True, blank=True, related_name='movimientos')
+    concepto = models.CharField(max_length=160)
+    monto = models.DecimalField(max_digits=12, decimal_places=2)
+    medio_pago = models.CharField(max_length=20, default='EFECTIVO')
+    venta = models.ForeignKey(Venta, on_delete=models.SET_NULL, null=True, blank=True, related_name='movimientos_caja')
+    fecha = models.DateTimeField(auto_now_add=True, db_index=True)
+
+    class Meta:
+        verbose_name = 'Movimiento de Caja'
+        verbose_name_plural = 'Movimientos de Caja'
+        ordering = ['-fecha']
+
+    def __str__(self):
+        return f"[{self.tipo}] {self.concepto} (${self.monto})"
+
+
+class Vendedor(models.Model):
+    nombre = models.CharField(max_length=100)
+    telefono = models.CharField(max_length=40, blank=True, default='')
+    comision = models.DecimalField(max_digits=5, decimal_places=2, default=0)
+    activo = models.BooleanField(default=True)
+
+    class Meta:
+        verbose_name = 'Vendedor'
+        verbose_name_plural = 'Vendedores'
+        ordering = ['nombre']
+
+    def __str__(self):
+        return self.nombre
+
+
+class MovimientoVendedor(models.Model):
+    vendedor = models.ForeignKey(Vendedor, on_delete=models.CASCADE, related_name='movimientos')
+    venta = models.ForeignKey(Venta, on_delete=models.SET_NULL, null=True, blank=True)
+    fecha = models.DateTimeField(auto_now_add=True)
+    concepto = models.CharField(max_length=160)
+    monto = models.DecimalField(max_digits=12, decimal_places=2)
+
+    class Meta:
+        verbose_name = 'Movimiento de Vendedor'
+        verbose_name_plural = 'Movimientos de Vendedores'
+        ordering = ['-fecha']
+
+
+class MovimientoCuentaCorriente(models.Model):
+    TIPO_CHOICES = [('CARGO', 'Cargo'), ('PAGO', 'Pago')]
+    cliente = models.ForeignKey(Cliente, on_delete=models.CASCADE, related_name='movimientos_ctacte')
+    venta = models.ForeignKey(Venta, on_delete=models.SET_NULL, null=True, blank=True)
+    fecha = models.DateTimeField(auto_now_add=True)
+    tipo = models.CharField(max_length=10, choices=TIPO_CHOICES, default='CARGO')
+    concepto = models.CharField(max_length=160)
+    monto = models.DecimalField(max_digits=12, decimal_places=2)
+
+    class Meta:
+        verbose_name = 'Movimiento Cuenta Corriente'
+        verbose_name_plural = 'Movimientos Cuenta Corriente'
+        ordering = ['-fecha']
+
+
+class MovimientoProveedor(models.Model):
+    TIPO_CHOICES = [('CARGO', 'Cargo'), ('PAGO', 'Pago')]
+    proveedor = models.ForeignKey(Proveedor, on_delete=models.CASCADE, related_name='movimientos')
+    fecha = models.DateTimeField(auto_now_add=True)
+    tipo = models.CharField(max_length=10, choices=TIPO_CHOICES, default='CARGO')
+    concepto = models.CharField(max_length=160)
+    monto = models.DecimalField(max_digits=12, decimal_places=2)
+
+    class Meta:
+        verbose_name = 'Movimiento de Proveedor'
+        verbose_name_plural = 'Movimientos de Proveedores'
+        ordering = ['-fecha']
+
+
+class PedidoProveedor(models.Model):
+    ESTADO_CHOICES = [('PENDIENTE', 'Pendiente'), ('RECIBIDO', 'Recibido'), ('CANCELADO', 'Cancelado')]
+    proveedor = models.ForeignKey(Proveedor, on_delete=models.CASCADE, related_name='pedidos')
+    fecha = models.DateTimeField(auto_now_add=True)
+    estado = models.CharField(max_length=20, choices=ESTADO_CHOICES, default='PENDIENTE')
+    total = models.DecimalField(max_digits=12, decimal_places=2, default=0)
+    notas = models.CharField(max_length=200, blank=True, default='')
+
+    class Meta:
+        verbose_name = 'Pedido a Proveedor'
+        verbose_name_plural = 'Pedidos a Proveedores'
+        ordering = ['-fecha']
+
+
+class VencimientoProveedor(models.Model):
+    proveedor = models.ForeignKey(Proveedor, on_delete=models.CASCADE, related_name='vencimientos')
+    fecha_venc = models.DateField()
+    concepto = models.CharField(max_length=140, blank=True, default='')
+    monto = models.DecimalField(max_digits=12, decimal_places=2, default=0)
+    pagado = models.BooleanField(default=False)
+
+    class Meta:
+        verbose_name = 'Vencimiento de Proveedor'
+        verbose_name_plural = 'Vencimientos de Proveedores'
+        ordering = ['pagado', 'fecha_venc']
+
+
+class Tarjeta(models.Model):
+    nombre = models.CharField(max_length=60)
+    cuotas = models.PositiveIntegerField(default=1)
+    recargo = models.DecimalField(max_digits=5, decimal_places=2, default=0)
+    activo = models.BooleanField(default=True)
+
+    class Meta:
+        verbose_name = 'Tarjeta / Plan'
+        verbose_name_plural = 'Tarjetas y Planes'
+        ordering = ['nombre', 'cuotas']
+
+    def __str__(self):
+        return f"{self.nombre} ({self.cuotas} cuotas)"
+
+
+class Promocion(models.Model):
+    nombre = models.CharField(max_length=100)
+    descuento_pct = models.DecimalField(max_digits=5, decimal_places=2, default=0)
+    activa = models.BooleanField(default=True)
+
+    class Meta:
+        verbose_name = 'Promoción'
+        verbose_name_plural = 'Promociones'
+        ordering = ['-id']
+
+    def __str__(self):
+        return f"{self.nombre} (-{self.descuento_pct}%)"
 

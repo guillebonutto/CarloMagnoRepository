@@ -3,3 +3,6 @@ db.sqlite3
 __pycache__/
 staticfiles/
 .env
+build/
+dist/
+installer_output/

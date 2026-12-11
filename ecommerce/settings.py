@@ -30,6 +30,7 @@ INSTALLED_APPS = [
     'django_countries',
     'productos',
     'contact',
+    'custom_admin',
 ]
 
 MIDDLEWARE = [

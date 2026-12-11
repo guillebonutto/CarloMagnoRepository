@@ -1,0 +1,41 @@
+{% extends 'custom_admin/base.html' %}
+{% block title %}Pedidos - Carlo Magno{% endblock %}
+{% block content %}
+<div class="container-fluid py-4">
+  <h2 class="mb-4"><i class="fas fa-shopping-basket me-2"></i>Pedidos de la tienda</h2>
+  <div class="card">
+    <div class="table-responsive">
+      <table class="table table-hover align-middle mb-0">
+        <thead><tr><th>#</th><th>Fecha</th><th>Cliente</th><th>Email</th><th>Total</th><th>Cupón</th><th>Estado</th><th>Acción</th></tr></thead>
+        <tbody>
+          {% for pedido in pedidos %}
+          <tr>
+            <td>{{ pedido.id }}</td>
+            <td>{{ pedido.fecha_creacion|date:"d/m/Y H:i" }}</td>
+            <td>{{ pedido.nombre_completo }}</td>
+            <td>{{ pedido.email }}</td>
+            <td>${{ pedido.total }}</td>
+            <td>{% if pedido.cupon %}{{ pedido.cupon.codigo }}{% else %}-{% endif %}</td>
+            <td>{{ pedido.get_estado_pago_display }}</td>
+            <td>
+              <form method="post" class="d-flex gap-1">
+                {% csrf_token %}
+                <input type="hidden" name="pedido_id" value="{{ pedido.id }}">
+                <select name="estado_pago" class="form-select form-select-sm" style="width:auto">
+                  <option value="pendiente" {% if pedido.estado_pago == 'pendiente' %}selected{% endif %}>Pendiente</option>
+                  <option value="pagado" {% if pedido.estado_pago == 'pagado' %}selected{% endif %}>Pagado</option>
+                  <option value="fallido" {% if pedido.estado_pago == 'fallido' %}selected{% endif %}>Fallido</option>
+                </select>
+                <button class="btn btn-sm btn-outline-primary">Guardar</button>
+              </form>
+            </td>
+          </tr>
+          {% empty %}
+          <tr><td colspan="8" class="text-center text-muted py-4">Todavía no hay pedidos.</td></tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  </div>
+</div>
+{% endblock %}

@@ -15,7 +15,7 @@
 		<form method="post">
 			{% csrf_token %}
 			<div class="form-group">
-				<label for="{{ form.nombre.id_for_label }}">Nombre del estilo *</label>
+				<label for="{{ form.nombre.id_for_label }}">Nombre del corte *</label>
 				{{ form.nombre }}
 				{{ form.nombre.errors }}
 			</div>
@@ -26,11 +26,11 @@
 			</div>
 			<div class="form-group form-check">
 				{{ form.esta_activo }}
-				<label class="form-check-label" for="{{ form.esta_activo.id_for_label }}">Estilo activo para productos</label>
+				<label class="form-check-label" for="{{ form.esta_activo.id_for_label }}">Disponible para productos</label>
 				{{ form.esta_activo.errors }}
 			</div>
 			<div class="form-actions">
-				<button type="submit" class="btn btn-primary">Guardar estilo</button>
+				<button type="submit" class="btn btn-primary">Guardar corte</button>
 				<a href="{% url 'estilos' %}" class="btn btn-secondary">Cancelar</a>
 			</div>
 		</form>

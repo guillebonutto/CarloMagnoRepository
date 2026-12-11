@@ -1,0 +1,226 @@
+{% load static %}
+<!DOCTYPE html>
+<html lang="es" data-theme="light">
+<head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="theme-color" content="#0f172a" />
+    <title>Punto de Venta · Carlo Magno</title>
+    <link rel="stylesheet" href="{% static 'css/pos.css' %}" />
+    {{ pos_config|json_script:"pos-config" }}
+</head>
+<body>
+    <div class="app">
+        <aside class="sidebar">
+            <div class="brand">
+                <div class="brand-mark">CM</div>
+                <div>
+                    <strong>Carlo Magno</strong>
+                    <span>Punto de Venta</span>
+                </div>
+            </div>
+
+            <nav class="nav">
+                <button type="button" class="nav-item active" data-tab="pos">
+                    <span class="nav-icon">▣</span><span>Vender</span><kbd>F1</kbd>
+                </button>
+                <button type="button" class="nav-item" data-tab="inventario">
+                    <span class="nav-icon">▦</span><span>Inventario</span><kbd>F2</kbd>
+                </button>
+                <button type="button" class="nav-item" data-tab="dashboard">
+                    <span class="nav-icon">◈</span><span>Dashboard</span><kbd>F3</kbd>
+                </button>
+                <button type="button" class="nav-item" data-tab="caja">
+                    <span class="nav-icon">◉</span><span>Caja</span><kbd>F4</kbd>
+                </button>
+            </nav>
+
+            <div class="sidebar-foot">
+                <div class="sync-status" id="sync-status">
+                    <span class="dot"></span><span>Conectando…</span>
+                </div>
+                <a class="side-link" href="{% url 'dashboard' %}">← Panel gerencial</a>
+                <a class="side-link" href="{% url 'logout' %}">Cerrar sesión</a>
+            </div>
+        </aside>
+
+        <div class="main">
+            <header class="topbar">
+                <div class="topbar-title">
+                    <h1 id="page-title">Punto de venta</h1>
+                    <p id="page-subtitle">Vendé en segundos. Los datos se guardan en el servidor.</p>
+                </div>
+                <div class="topbar-actions">
+                    <span class="user-chip" id="user-chip"></span>
+                    <button type="button" class="icon-btn" id="btn-tema" title="Cambiar tema" aria-label="Cambiar tema">◐</button>
+                </div>
+            </header>
+
+            <main class="content">
+                <!-- ================= POS ================= -->
+                <section class="view active" id="view-pos">
+                    <div class="pos-layout">
+                        <section class="panel catalogo">
+                            <div class="panel-head">
+                                <div>
+                                    <h2>Productos</h2>
+                                    <p class="muted">Buscá por nombre o escaneá el código y presioná Enter.</p>
+                                </div>
+                                <button type="button" class="icon-btn" id="btn-recargar" title="Actualizar catálogo">⟳</button>
+                            </div>
+
+                            <div class="search-box">
+                                <span class="search-icon">⌕</span>
+                                <input type="text" id="buscar" autocomplete="off" spellcheck="false"
+                                       placeholder="Buscar producto o escanear código…" />
+                                <span class="search-hint">Enter = agregar</span>
+                            </div>
+
+                            <div class="chips" id="chips-categorias"></div>
+
+                            <div class="product-grid" id="grid-productos"></div>
+                            <div class="empty-state" id="catalogo-estado">Cargando catálogo en vivo…</div>
+                        </section>
+
+                        <aside class="panel carrito">
+                            <div class="cart-head">
+                                <h2>Venta actual</h2>
+                                <span class="pill" id="cart-count">0 ítems</span>
+                            </div>
+
+                            <div class="cart-lines" id="cart-lines">
+                                <div class="empty-state">El carrito está vacío.<br />Tocá un producto para empezar.</div>
+                            </div>
+
+                            <div class="totales">
+                                <div class="input-row">
+                                    <label>Descuento ($)<input type="number" id="descuento" min="0" step="0.01" value="0" /></label>
+                                    <label>Recibido ($)<input type="number" id="recibido" min="0" step="0.01" value="0" /></label>
+                                </div>
+                                <div class="total-line"><span>Subtotal</span><b id="subtotal">$0,00</b></div>
+                                <div class="total-line vuelto"><span>Vuelto</span><b id="vuelto">$0,00</b></div>
+                                <div class="total-final"><span>TOTAL</span><strong id="total">$0,00</strong></div>
+                            </div>
+
+                            <div class="input-row selects">
+                                <label>Comprobante<select id="tipo-comprobante"></select></label>
+                                <label>Pago<select id="medio-pago"></select></label>
+                            </div>
+
+                            <div class="acciones">
+                                <button type="button" class="btn primary wide" id="btn-cobrar">Cobrar venta <small>Ctrl+↵</small></button>
+                                <div class="acciones-secundarias">
+                                    <button type="button" class="btn ghost" id="btn-suspender">Suspender</button>
+                                    <button type="button" class="btn ghost danger" id="btn-limpiar">Limpiar</button>
+                                </div>
+                            </div>
+                        </aside>
+                    </div>
+                </section>
+
+                <!-- ================= INVENTARIO ================= -->
+                <section class="view" id="view-inventario">
+                    <div class="panel">
+                        <div class="panel-head">
+                            <div>
+                                <h2>Inventario en vivo</h2>
+                                <p class="muted">Stock por variante, actualizado desde el servidor.</p>
+                            </div>
+                            <div class="head-tools">
+                                <input type="text" id="inv-buscar" placeholder="Filtrar productos…" autocomplete="off" />
+                                <label class="check"><input type="checkbox" id="inv-solo-criticos" /> Solo stock crítico</label>
+                            </div>
+                        </div>
+                        <div class="table-wrap">
+                            <table class="data-table" id="tabla-inventario">
+                                <thead><tr><th>Código</th><th>Producto</th><th>Categoría</th><th>Precio</th><th>Variantes con stock</th><th>Total</th></tr></thead>
+                                <tbody></tbody>
+                            </table>
+                        </div>
+                    </div>
+                </section>
+
+                <!-- ================= DASHBOARD ================= -->
+                <section class="view" id="view-dashboard">
+                    <div class="kpis" id="kpis"></div>
+                    <div class="dash-grid">
+                        <div class="panel">
+                            <div class="panel-head"><h2>Alertas de stock</h2><span class="pill warn" id="alertas-count">0</span></div>
+                            <div id="lista-alertas" class="alert-list"></div>
+                        </div>
+                        <div class="panel">
+                            <div class="panel-head"><h2>Últimas ventas</h2></div>
+                            <div class="table-wrap">
+                                <table class="data-table" id="tabla-ventas">
+                                    <thead><tr><th>Comprobante</th><th>Fecha</th><th>Tipo</th><th>Estado</th><th>Total</th></tr></thead>
+                                    <tbody></tbody>
+                                </table>
+                            </div>
+                        </div>
+                    </div>
+                </section>
+
+                <!-- ================= CAJA ================= -->
+                <section class="view" id="view-caja">
+                    <div class="caja-layout">
+                        <div class="panel">
+                            <div class="panel-head"><h2>Registrar movimiento</h2></div>
+                            <form id="form-caja" class="form-stack">
+                                <label>Tipo<select id="caja-tipo"><option value="EGRESO">Gasto / Egreso</option><option value="INGRESO">Ingreso</option></select></label>
+                                <label>Concepto<input type="text" id="caja-concepto" maxlength="160" placeholder="Ej.: Compra de insumos" required /></label>
+                                <label>Medio de pago<select id="caja-medio"></select></label>
+                                <label>Monto ($)<input type="number" id="caja-monto" min="0.01" step="0.01" placeholder="0,00" required /></label>
+                                <button type="submit" class="btn primary">Registrar en caja</button>
+                            </form>
+                            <div class="saldo-card"><span>Saldo disponible</span><strong id="caja-saldo">$0,00</strong></div>
+                        </div>
+                        <div class="panel">
+                            <div class="panel-head"><h2>Movimientos</h2><button type="button" class="icon-btn" id="btn-recargar-caja">⟳</button></div>
+                            <div class="table-wrap">
+                                <table class="data-table" id="tabla-caja">
+                                    <thead><tr><th>Fecha</th><th>Tipo</th><th>Concepto</th><th>Medio</th><th>Monto</th></tr></thead>
+                                    <tbody></tbody>
+                                </table>
+                            </div>
+                        </div>
+                    </div>
+                </section>
+            </main>
+        </div>
+    </div>
+
+    <!-- Modal de variantes -->
+    <div class="modal-backdrop hidden" id="modal-producto">
+        <div class="modal-card">
+            <div class="modal-head">
+                <div><h3 id="modal-titulo">Producto</h3><p class="muted" id="modal-sub"></p></div>
+                <button type="button" class="icon-btn" data-close-modal="modal-producto">×</button>
+            </div>
+            <div class="variantes" id="modal-variantes"></div>
+            <div class="modal-foot">
+                <label>Cantidad<input type="number" id="modal-cantidad" min="1" max="999" value="1" /></label>
+                <button type="button" class="btn primary" id="modal-agregar">Agregar al carrito</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- Recibo / comprobante -->
+    <div class="modal-backdrop hidden" id="modal-recibo">
+        <div class="modal-card receipt-card">
+            <div class="modal-head no-print">
+                <h3>Venta registrada</h3>
+                <button type="button" class="icon-btn" data-close-modal="modal-recibo">×</button>
+            </div>
+            <div id="recibo-contenido"></div>
+            <div class="modal-foot no-print">
+                <button type="button" class="btn ghost" data-close-modal="modal-recibo">Cerrar</button>
+                <button type="button" class="btn primary" id="btn-imprimir">Imprimir</button>
+            </div>
+        </div>
+    </div>
+
+    <div id="toasts" class="toasts" aria-live="polite"></div>
+
+    <script src="{% static 'js/pos.js' %}"></script>
+</body>
+</html>

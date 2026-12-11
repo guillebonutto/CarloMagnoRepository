@@ -116,8 +116,8 @@ class ProductoStockInline(admin.TabularInline):  # ← Nombre corregido
 
 @admin.register(Producto)
 class ProductoAdmin(admin.ModelAdmin):  # ← Nombre corregido
-    list_display = ['codigo', 'nombre', 'marca', 'categoria', 'estilo', 'tipo', 'precio', 'esta_activo', 'image_thumbnail', 'colores_display', 'created_at']
-    list_filter = ['esta_activo', 'categoria', 'marca', 'estilo', 'tipo', 'stock_items__color', 'stock_items__talle', 'created_at']
+    list_display = ['codigo', 'nombre', 'marca', 'categoria', 'get_calce_display', 'estilo', 'tipo', 'precio', 'esta_activo', 'image_thumbnail', 'colores_display', 'created_at']
+    list_filter = ['esta_activo', 'categoria', 'marca', 'calce', 'estilo', 'tipo', 'stock_items__color', 'stock_items__talle', 'created_at']
     search_fields = ['codigo', 'nombre', 'descripcion', 'marca__nombre', 'estilo__nombre', 'tipo__nombre']
     inlines = [ProductoStockInline]
     form = ProductoForm
@@ -133,7 +133,7 @@ class ProductoAdmin(admin.ModelAdmin):  # ← Nombre corregido
     
     fieldsets = (
         ('Información básica', {
-            'fields': ('codigo', 'nombre', 'descripcion', 'categoria', 'estilo', 'tipo', 'marca', 'precio', 'esta_activo'),
+            'fields': ('codigo', 'nombre', 'descripcion', 'categoria', 'calce', 'estilo', 'tipo', 'marca', 'precio', 'esta_activo'),
             'description': 'Información principal del producto'  # ← Corregido (debe ser 'description')
         }),
         ('Variantes disponibles', {
@@ -453,3 +453,73 @@ class RegistroVisitaAdmin(admin.ModelAdmin):
     list_display = ['fecha', 'visitas', 'carritos_creados']
     list_editable = ['visitas', 'carritos_creados']
     list_filter = ['fecha']
+
+
+from .models import (
+    RubroCaja, Vendedor, MovimientoVendedor, MovimientoCuentaCorriente,
+    MovimientoProveedor, PedidoProveedor, VencimientoProveedor, Tarjeta, Promocion
+)
+
+
+@admin.register(RubroCaja)
+class RubroCajaAdmin(admin.ModelAdmin):
+    list_display = ['nombre', 'tipo']
+    list_filter = ['tipo']
+    search_fields = ['nombre']
+
+
+@admin.register(Vendedor)
+class VendedorAdmin(admin.ModelAdmin):
+    list_display = ['nombre', 'telefono', 'comision', 'activo']
+    list_filter = ['activo']
+    search_fields = ['nombre']
+
+
+@admin.register(MovimientoVendedor)
+class MovimientoVendedorAdmin(admin.ModelAdmin):
+    list_display = ['vendedor', 'venta', 'concepto', 'monto', 'fecha']
+    list_filter = ['vendedor', 'fecha']
+    search_fields = ['concepto', 'vendedor__nombre']
+
+
+@admin.register(MovimientoCuentaCorriente)
+class MovimientoCuentaCorrienteAdmin(admin.ModelAdmin):
+    list_display = ['cliente', 'tipo', 'concepto', 'monto', 'fecha']
+    list_filter = ['tipo', 'fecha']
+    search_fields = ['cliente__nombre', 'concepto']
+
+
+@admin.register(MovimientoProveedor)
+class MovimientoProveedorAdmin(admin.ModelAdmin):
+    list_display = ['proveedor', 'tipo', 'concepto', 'monto', 'fecha']
+    list_filter = ['tipo', 'proveedor', 'fecha']
+    search_fields = ['proveedor__nombre', 'concepto']
+
+
+@admin.register(PedidoProveedor)
+class PedidoProveedorAdmin(admin.ModelAdmin):
+    list_display = ['proveedor', 'estado', 'total', 'fecha']
+    list_filter = ['estado', 'fecha']
+    search_fields = ['proveedor__nombre', 'notas']
+
+
+@admin.register(VencimientoProveedor)
+class VencimientoProveedorAdmin(admin.ModelAdmin):
+    list_display = ['proveedor', 'fecha_venc', 'concepto', 'monto', 'pagado']
+    list_filter = ['pagado', 'fecha_venc']
+    list_editable = ['pagado']
+    search_fields = ['proveedor__nombre', 'concepto']
+
+
+@admin.register(Tarjeta)
+class TarjetaAdmin(admin.ModelAdmin):
+    list_display = ['nombre', 'cuotas', 'recargo', 'activo']
+    list_filter = ['activo']
+    list_editable = ['activo']
+
+
+@admin.register(Promocion)
+class PromocionAdmin(admin.ModelAdmin):
+    list_display = ['nombre', 'descuento_pct', 'activa']
+    list_filter = ['activa']
+    list_editable = ['activa']

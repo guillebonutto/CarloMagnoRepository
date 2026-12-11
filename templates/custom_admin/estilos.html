@@ -1,6 +1,6 @@
 {% extends 'custom_admin/base.html' %}
 {% load static %}
-{% block title %}Gestión de Estilos{% endblock %}
+{% block title %}Gestión de cortes{% endblock %}
 {% block extra_css %}
 <link rel="stylesheet" href="{% static 'css/talles.css' %}" />
 {% endblock %}
@@ -8,8 +8,8 @@
 {% block content %}
 <div class="main-content">
 	<div class="header">
-		<h1>Gestión de Estilos</h1>
-		<a href="{% url 'agregar_estilo' %}" class="btn btn-primary">+ Nuevo Estilo</a>
+		<h1>Gestión de cortes</h1>
+		<a href="{% url 'agregar_estilo' %}" class="btn btn-primary">+ Nuevo corte</a>
 	</div>
 
 	{% if estilos %}
@@ -17,7 +17,7 @@
 		<table>
 			<thead>
 				<tr>
-					<th>Estilo</th>
+					<th>Corte</th>
 					<th>Orden</th>
 					<th>En productos</th>
 					<th>Estado</th>
@@ -48,8 +48,8 @@
 	</div>
 	{% else %}
 	<div class="empty-state">
-		<h2>No hay estilos registrados</h2>
-		<p>Creá estilos como Manga corta, Manga larga, Piqué o Jersey.</p>
+		<h2>No hay cortes registrados</h2>
+		<p>Usá cortes como Clásico, Corte Chino o Slim / Entallado.</p>
 	</div>
 	{% endif %}
 </div>

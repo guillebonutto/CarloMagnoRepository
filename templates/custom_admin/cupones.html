@@ -1,0 +1,45 @@
+{% extends 'custom_admin/base.html' %}
+{% block title %}Cupones - Carlo Magno{% endblock %}
+{% block content %}
+<div class="container-fluid py-4">
+  <h2 class="mb-4"><i class="fas fa-ticket-alt me-2"></i>Cupones de descuento</h2>
+  <div class="card mb-4">
+    <div class="card-header"><strong>Nuevo cupón</strong></div>
+    <div class="card-body">
+      <form method="post" class="row g-2">
+        {% csrf_token %}
+        <input type="hidden" name="accion" value="crear_cupon">
+        <div class="col-md-7"><input type="text" name="codigo" class="form-control" placeholder="Código (ej. BIENVENIDO10)" required></div>
+        <div class="col-md-3"><input type="number" name="descuento_porcentaje" min="0" max="100" class="form-control" placeholder="% descuento" value="10"></div>
+        <div class="col-md-2"><button class="btn btn-primary w-100">Crear</button></div>
+      </form>
+    </div>
+  </div>
+  <div class="card">
+    <div class="table-responsive">
+      <table class="table table-hover align-middle mb-0">
+        <thead><tr><th>Código</th><th>Descuento</th><th>Estado</th><th>Acción</th></tr></thead>
+        <tbody>
+          {% for cupon in cupones %}
+          <tr>
+            <td><strong>{{ cupon.codigo }}</strong></td>
+            <td>{{ cupon.descuento_porcentaje }}%</td>
+            <td>{% if cupon.activo %}<span class="badge bg-success">Activo</span>{% else %}<span class="badge bg-secondary">Inactivo</span>{% endif %}</td>
+            <td>
+              <form method="post" class="d-inline">
+                {% csrf_token %}
+                <input type="hidden" name="accion" value="toggle_cupon">
+                <input type="hidden" name="cupon_id" value="{{ cupon.id }}">
+                <button class="btn btn-sm btn-outline-primary">{% if cupon.activo %}Desactivar{% else %}Activar{% endif %}</button>
+              </form>
+            </td>
+          </tr>
+          {% empty %}
+          <tr><td colspan="4" class="text-center text-muted py-4">Todavía no hay cupones.</td></tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  </div>
+</div>
+{% endblock %}

@@ -2,14 +2,18 @@ import json
 import re
 from datetime import datetime, timezone as dt_timezone
 from decimal import Decimal
+from importlib import import_module
+from types import SimpleNamespace
 
+from django.apps import apps as django_apps
 from django.contrib.auth import get_user_model
 from django.core import mail
+from django.db import connections
 from django.test import TestCase, override_settings
 from django.urls import reverse
 from django.utils import timezone
 
-from productos.models import Color, Estilo, Marca, Pedido, Producto, ProductoStock, Talle, Tipo
+from productos.models import Categoria, Color, Estilo, Marca, Pedido, Producto, ProductoStock, Talle, Tipo
 
 
 @override_settings(EMAIL_BACKEND='django.core.mail.backends.locmem.EmailBackend')
@@ -109,6 +113,220 @@ class PanelProductEditTests(TestCase):
         )
         self.client.force_login(self.admin)
 
+    def test_product_list_can_filter_by_code_and_preserves_filter_when_sorting(self):
+        other_product = Producto.objects.create(
+            codigo='OTHER-002',
+            nombre='Otro producto',
+            descripcion='Otro producto de prueba',
+            precio='200.00',
+        )
+
+        response = self.client.get(
+            reverse('admin_productos'),
+            {'codigo': 'test-panel'},
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, self.product.codigo)
+        self.assertNotContains(response, other_product.codigo)
+        self.assertContains(response, 'codigo=test-panel')
+        self.assertContains(response, 'aria-expanded="true"')
+        self.assertNotContains(
+            response,
+            'id="producto-detalle-{}" hidden'.format(self.product.pk),
+        )
+
+    def test_product_list_expands_product_details_and_stock_variants(self):
+        self.product.calce = 'SEMICHUPIN'
+        self.product.save(update_fields=['calce'])
+        color = Color.objects.create(nombre='Azul prueba')
+        talle = Talle.objects.create(nombre='Mediano prueba', abbreviation='MP')
+        ProductoStock.objects.create(
+            producto=self.product,
+            color=color,
+            talle=talle,
+            stock=3,
+        )
+
+        response = self.client.get(reverse('admin_productos'))
+
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, 'aria-expanded="false"')
+        self.assertContains(
+            response,
+            'aria-label="Expandir detalle y stock de Producto de prueba"',
+        )
+        self.assertContains(response, 'Código')
+        self.assertContains(response, 'Descripción original')
+        self.assertContains(response, 'Azul prueba')
+        self.assertContains(response, 'Mediano prueba')
+        self.assertContains(response, 'Semichupín (Slim Fit)')
+        self.assertContains(response, 'Total por color')
+        self.assertContains(response, 'producto-detalle-{}'.format(self.product.pk))
+
+    def test_category_filter_shows_matching_products_expanded(self):
+        category = Categoria.objects.create(nombre='Categoría de prueba')
+        self.product.categoria = category
+        self.product.save(update_fields=['categoria'])
+
+        response = self.client.get(
+            reverse('admin_productos'),
+            {'categoria': str(category.pk)},
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, 'aria-expanded="true"')
+        self.assertNotContains(
+            response,
+            'id="producto-detalle-{}" hidden'.format(self.product.pk),
+        )
+
+    def test_product_ui_distinguishes_subcategory_from_optional_attribute(self):
+        pants = Categoria.objects.filter(
+            nombre='Pantalones',
+            parent__isnull=True,
+        ).order_by('pk').first()
+        if pants is None:
+            pants = Categoria.objects.create(nombre='Pantalones')
+        chino = Categoria.objects.create(nombre='Chino', parent=pants)
+        self.product.categoria = chino
+        self.product.save(update_fields=['categoria'])
+
+        list_response = self.client.get(reverse('admin_productos'))
+        self.assertContains(list_response, 'Pantalones &gt; Chino')
+
+        edit_response = self.client.get(
+            reverse('editar_producto', args=[self.product.pk]),
+        )
+        self.assertContains(edit_response, 'Categoría / subcategoría')
+        self.assertContains(edit_response, 'Corte (opcional)')
+        self.assertContains(edit_response, 'Recto (Regular / Straight)')
+        self.assertContains(edit_response, 'Pinzado (Pleated)')
+        self.assertContains(edit_response, 'Corte Chino')
+        self.assertContains(edit_response, 'Slim / Entallado')
+
+    def test_chino_category_migration_preserves_fabric_types(self):
+        pants = Categoria.objects.filter(
+            nombre='Pantalones',
+            parent__isnull=True,
+        ).order_by('pk').first()
+        if pants is None:
+            pants = Categoria.objects.create(nombre='Pantalones')
+        gabardina = Categoria.objects.create(
+            nombre='Gabardina Corte Chino',
+            parent=pants,
+        )
+        poplin = Categoria.objects.create(nombre='Poplin Chino', parent=pants)
+        poplin_product = Producto.objects.create(
+            codigo='TEST-POPLIN-CHINO',
+            nombre='Pantalón Poplin Chino',
+            descripcion='Producto de prueba',
+            precio='100.00',
+            categoria=poplin,
+        )
+        self.product.categoria = gabardina
+        self.product.save(update_fields=['categoria'])
+
+        migration = import_module(
+            'productos.migrations.0035_consolidar_categorias_pantalon_chino',
+        )
+        migration.consolidate_chino_categories(
+            django_apps,
+            SimpleNamespace(connection=connections['default']),
+        )
+
+        chino = Categoria.objects.get(nombre='Chino', parent=pants)
+        self.product.refresh_from_db()
+        poplin_product.refresh_from_db()
+        self.assertEqual(self.product.categoria, chino)
+        self.assertEqual(self.product.tipo.nombre, 'Gabardina')
+        self.assertEqual(poplin_product.categoria, chino)
+        self.assertEqual(poplin_product.tipo.nombre, 'Poplin')
+        self.assertFalse(Categoria.objects.filter(pk=gabardina.pk).exists())
+        self.assertFalse(Categoria.objects.filter(pk=poplin.pk).exists())
+
+        migration.restore_chino_categories(
+            django_apps,
+            SimpleNamespace(connection=connections['default']),
+        )
+        self.product.refresh_from_db()
+        poplin_product.refresh_from_db()
+        self.assertEqual(self.product.categoria.nombre, 'Gabardina Corte Chino')
+        self.assertEqual(poplin_product.categoria.nombre, 'Poplin Chino')
+
+    def test_sastreria_migration_separates_piece_cut_and_fabric(self):
+        pants = Categoria.objects.filter(
+            nombre='Pantalones',
+            parent__isnull=True,
+        ).order_by('pk').first()
+        if pants is None:
+            pants = Categoria.objects.create(nombre='Pantalones')
+        chino = Categoria.objects.create(nombre='Chino', parent=pants)
+        old_ambos = Categoria.objects.create(nombre='Ambos')
+        ambo = Categoria.objects.create(nombre='Ambo', parent=old_ambos)
+        old_sacos = Categoria.objects.create(nombre='Sacos/Blazers')
+        saco_sport = Categoria.objects.create(nombre='Saco Sport', parent=old_sacos)
+        gabardina, _ = Tipo.objects.get_or_create(nombre='Gabardina')
+        vestir, _ = Tipo.objects.get_or_create(nombre='Vestir')
+        chino_product = Producto.objects.create(
+            codigo='TEST-SASTRERIA-CHINO',
+            nombre='Pantalón gabardina',
+            descripcion='Producto de prueba',
+            precio='100.00',
+            categoria=chino,
+            tipo=gabardina,
+        )
+        formal_product = Producto.objects.create(
+            codigo='TEST-SASTRERIA-FORMAL',
+            nombre='Pantalón de vestir',
+            descripcion='Producto de prueba',
+            precio='100.00',
+            categoria=pants,
+            tipo=vestir,
+        )
+        ambo_product = Producto.objects.create(
+            codigo='TEST-SASTRERIA-AMBO',
+            nombre='Ambo liso slim',
+            descripcion='Producto de prueba',
+            precio='100.00',
+            categoria=ambo,
+        )
+        cargo_product = Producto.objects.create(
+            codigo='TEST-PANTALON-CASUAL',
+            nombre='Pantalón cargo',
+            descripcion='Producto de prueba',
+            precio='100.00',
+            categoria=pants,
+        )
+
+        migration = import_module('productos.migrations.0038_sastreria_catalogue')
+        migration.apply_sastreria_catalogue(
+            django_apps,
+            SimpleNamespace(connection=connections['default']),
+        )
+
+        sastreria = Categoria.objects.get(nombre='Sastrería', parent__isnull=True)
+        formal_pants = Categoria.objects.get(nombre='Pantalones', parent=sastreria)
+        ambos = Categoria.objects.get(nombre='Ambos', parent=sastreria)
+        sacos = Categoria.objects.get(nombre='Sacos / Blazers', parent=sastreria)
+        chino_product.refresh_from_db()
+        formal_product.refresh_from_db()
+        ambo_product.refresh_from_db()
+        cargo_product.refresh_from_db()
+        self.assertEqual(chino_product.categoria, formal_pants)
+        self.assertEqual(chino_product.estilo.nombre, 'Corte Chino')
+        self.assertEqual(chino_product.tipo, gabardina)
+        self.assertEqual(formal_product.categoria, formal_pants)
+        self.assertEqual(formal_product.estilo.nombre, 'Clásico')
+        self.assertIsNone(formal_product.tipo)
+        self.assertEqual(ambo_product.categoria, ambos)
+        self.assertEqual(ambo_product.estilo.nombre, 'Slim / Entallado')
+        self.assertEqual(cargo_product.categoria, pants)
+        self.assertTrue(Categoria.objects.filter(pk=sacos.pk).exists())
+        self.assertFalse(Categoria.objects.filter(pk=chino.pk).exists())
+        self.assertFalse(Categoria.objects.filter(pk=ambo.pk).exists())
+        self.assertFalse(Categoria.objects.filter(pk=saco_sport.pk).exists())
+
     def test_edit_form_preserves_barcode_and_saves_brand(self):
         response = self.client.get(
             reverse('editar_producto', args=[self.product.pk]),
@@ -149,6 +367,7 @@ class PanelProductEditTests(TestCase):
                 'precio': '100.00',
                 'categoria': '',
                 'marca': str(self.original_brand.pk),
+                'calce': 'RECTO',
                 'estilo': str(first_style.pk),
                 'tipo': str(first_type.pk),
                 'talles': [],
@@ -161,6 +380,7 @@ class PanelProductEditTests(TestCase):
         product = Producto.objects.get(codigo='TEST-PANEL-STYLE-001')
         self.assertEqual(product.estilo, first_style)
         self.assertEqual(product.tipo, first_type)
+        self.assertEqual(product.calce, 'RECTO')
 
         response = self.client.post(
             reverse('editar_producto', args=[product.pk]),
@@ -171,6 +391,7 @@ class PanelProductEditTests(TestCase):
                 'precio': str(product.precio),
                 'categoria': '',
                 'marca': str(self.original_brand.pk),
+                'calce': 'PINZADO',
                 'estilo': str(second_style.pk),
                 'tipo': str(second_type.pk),
                 'talles': [],
@@ -183,6 +404,25 @@ class PanelProductEditTests(TestCase):
         product.refresh_from_db()
         self.assertEqual(product.estilo, second_style)
         self.assertEqual(product.tipo, second_type)
+        self.assertEqual(product.calce, 'PINZADO')
+
+    def test_quick_product_creation_saves_calce(self):
+        response = self.client.post(
+            reverse('api_crear_producto_rapido'),
+            {
+                'codigo': 'TEST-QUICK-CALCE-001',
+                'nombre': 'Pantalón de prueba',
+                'precio': '100.00',
+                'calce': 'CHUPIN',
+            },
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertTrue(response.json()['success'])
+        self.assertEqual(
+            Producto.objects.get(codigo='TEST-QUICK-CALCE-001').calce,
+            'CHUPIN',
+        )
 
     def test_talles_render_as_abbreviation_badges_in_product_form(self):
         Talle.objects.create(nombre='Mediano', abbreviation='M')
@@ -307,6 +547,7 @@ class PanelProductEditTests(TestCase):
             'codigo': self.product.codigo,
             'color': color.pk,
             'talle': size.pk,
+            'calce': 'SEMICHUPIN',
         })
 
         self.assertRedirects(response, receive_url)
@@ -318,6 +559,7 @@ class PanelProductEditTests(TestCase):
         self.assertEqual(stock.stock, 1)
         self.product.refresh_from_db()
         self.assertTrue(self.product.esta_activo)
+        self.assertEqual(self.product.calce, 'SEMICHUPIN')
 
         page = self.client.get(receive_url)
         self.assertEqual(str(page.context['form']['color'].value()), str(color.pk))
@@ -389,6 +631,19 @@ class PanelReceiveStockModificationTests(TestCase):
         self.assertEqual(Marca.objects.count(), marcas_iniciales)
         self.stock.refresh_from_db()
         self.assertEqual(self.stock.stock, 7)
+
+    def test_modify_updates_and_returns_calce(self):
+        response = self.client.post(
+            self.modify_url,
+            self._payload(calce='HOLGADO'),
+        )
+
+        self.assertEqual(response.status_code, 200)
+        data = response.json()
+        self.assertTrue(data['success'], data)
+        self.producto.refresh_from_db()
+        self.assertEqual(self.producto.calce, 'HOLGADO')
+        self.assertEqual(data['producto']['calce'], 'HOLGADO')
 
     def test_modify_moves_wrong_variant_to_correct_color_and_size(self):
         response = self.client.post(
@@ -467,6 +722,30 @@ class PanelReceiveStockModificationTests(TestCase):
         self.producto.refresh_from_db()
         self.assertEqual(self.producto.marca, self.marca_nueva)
         self.assertEqual(data['producto']['marca_id'], self.marca_nueva.pk)
+
+
+@override_settings(SYNC_API_TOKEN='test-sync-token')
+class CatalogSyncTests(TestCase):
+    def test_catalog_snapshot_appends_calce_to_product_record(self):
+        product = Producto.objects.create(
+            codigo='SYNC-CALCE-001',
+            nombre='Pantalón de prueba',
+            descripcion='Producto de prueba',
+            precio='100.00',
+            calce='SEMICHUPIN',
+        )
+
+        response = self.client.get(
+            reverse('api_sync_catalogo'),
+            HTTP_X_SYNC_TOKEN='test-sync-token',
+        )
+
+        self.assertEqual(response.status_code, 200)
+        product_line = next(
+            line for line in response.content.decode().splitlines()
+            if line.startswith(f'P|{product.pk}|')
+        )
+        self.assertEqual(product_line.split('|')[-1], 'SEMICHUPIN')
 
 
 class PanelDashboardMetricsTests(TestCase):

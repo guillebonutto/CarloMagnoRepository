@@ -1,0 +1,76 @@
+{% extends 'custom_admin/base.html' %}
+{% block title %}Proveedores y Vencimientos - Carlo Magno{% endblock %}
+{% block content %}
+<div class="container-fluid py-4">
+  <h2 class="mb-4"><i class="fas fa-truck me-2"></i>Proveedores, Pedidos y Vencimientos</h2>
+
+  <div class="card mb-4">
+    <div class="card-header"><strong>Nuevo Proveedor</strong></div>
+    <div class="card-body">
+      <form method="post" class="row g-2">
+        {% csrf_token %}
+        <input type="hidden" name="accion" value="crear_proveedor">
+        <div class="col-md-3"><input type="text" name="nombre" class="form-control" placeholder="Nombre / Razón Social" required></div>
+        <div class="col-md-2"><input type="text" name="cuit" class="form-control" placeholder="CUIT"></div>
+        <div class="col-md-3"><input type="text" name="telefono" class="form-control" placeholder="Teléfono"></div>
+        <div class="col-md-2"><input type="email" name="email" class="form-control" placeholder="Email"></div>
+        <div class="col-md-2"><button class="btn btn-primary w-100">Agregar</button></div>
+      </form>
+    </div>
+  </div>
+
+  <div class="row">
+    <div class="col-md-6 mb-4">
+      <div class="card h-100">
+        <div class="card-header"><strong>Proveedores ({{ proveedores|length }})</strong></div>
+        <div class="table-responsive">
+          <table class="table table-sm table-hover mb-0">
+            <thead><tr><th>Nombre</th><th>CUIT</th><th>Teléfono</th><th>Email</th></tr></thead>
+            <tbody>
+              {% for p in proveedores %}
+              <tr><td>{{ p.nombre }}</td><td>{{ p.cuit }}</td><td>{{ p.telefono }}</td><td>{{ p.email }}</td></tr>
+              {% empty %}
+              <tr><td colspan="4" class="text-center text-muted py-3">Sin proveedores cargados.</td></tr>
+              {% endfor %}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+
+    <div class="col-md-6 mb-4">
+      <div class="card h-100">
+        <div class="card-header"><strong>Vencimientos de Pagos ({{ vencimientos|length }})</strong></div>
+        <div class="table-responsive">
+          <table class="table table-sm table-hover mb-0">
+            <thead><tr><th>Proveedor</th><th>Vencimiento</th><th>Monto</th><th>Estado</th></tr></thead>
+            <tbody>
+              {% for v in vencimientos %}
+              <tr>
+                <td>{{ v.proveedor.nombre }}</td>
+                <td>{{ v.fecha_venc }}</td>
+                <td>${{ v.monto }}</td>
+                <td>
+                  {% if v.pagado %}
+                    <span class="badge bg-success">Pagado</span>
+                  {% else %}
+                    <form method="post" class="d-inline">
+                      {% csrf_token %}
+                      <input type="hidden" name="accion" value="pagar_vencimiento">
+                      <input type="hidden" name="vencimiento_id" value="{{ v.id }}">
+                      <button class="btn btn-xs btn-outline-warning">Pagar</button>
+                    </form>
+                  {% endif %}
+                </td>
+              </tr>
+              {% empty %}
+              <tr><td colspan="4" class="text-center text-muted py-3">Sin vencimientos pendientes.</td></tr>
+              {% endfor %}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+{% endblock %}

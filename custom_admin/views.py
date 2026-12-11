@@ -9,10 +9,10 @@ from django.http import JsonResponse
 from django.views.decorators.http import require_POST
 from django.forms import ModelForm
 from django import forms
-from productos.models import Producto, Categoria, Color, Estilo, Tipo, Marca, Talle, Cliente, Direccion, ProductoStock, Pedido, PedidoItem, Cupon, Carrito, CarritoItem, MetaMensual, RegistroVisita
+from productos.models import Producto, Categoria, Color, Estilo, Tipo, Marca, Talle, Cliente, Direccion, ProductoStock, Pedido, PedidoItem, Cupon, Carrito, CarritoItem, MetaMensual, RegistroVisita, Venta
 from productos.forms import ProductoForm, IngresoStockPorLectorForm
 from django.db import connection, router, transaction
-from django.db.models import F, Q, Sum, Count, Avg, Value
+from django.db.models import F, Q, Sum, Count, Avg, Value, Prefetch
 from django.db.models.functions import Coalesce, ExtractMonth
 from django.utils import timezone
 from datetime import timedelta
@@ -224,26 +224,15 @@ def dashboard(request):
         ventas_por_mes.get((año_anterior, m), 0.0) for m in range(1, 13)
     ]
 
-    # Contadores y metas del año en una sola consulta (antes eran cinco).
-    with connection.cursor() as cursor:
-        cursor.execute(
-            'SELECT '
-            f'(SELECT COUNT(*) FROM {Producto._meta.db_table}), '
-            f'(SELECT COUNT(*) FROM {Categoria._meta.db_table}), '
-            f'(SELECT COUNT(*) FROM {Marca._meta.db_table}), '
-            f'(SELECT COUNT(*) FROM {ProductoStock._meta.db_table} WHERE stock < 5), '
-            f'(SELECT array_agg(ARRAY["mes"::text, "meta_ventas"::text]) '
-            f'FROM {MetaMensual._meta.db_table} WHERE "año" = %s)',
-            [año_actual],
-        )
-        total_productos, total_categories, total_marcas, low_stock, metas_filas = cursor.fetchone()
-
-    metas_db = {}
-    for mes, meta in metas_filas or []:
-        try:
-            metas_db[int(mes)] = float(meta)
-        except (TypeError, ValueError):
-            continue
+    # Contadores y metas compatibles con SQLite y PostgreSQL.
+    total_productos = Producto.objects.count()
+    total_categories = Categoria.objects.count()
+    total_marcas = Marca.objects.count()
+    low_stock = ProductoStock.objects.filter(stock__lt=5).count()
+    metas_db = {
+        meta.mes: float(meta.meta_ventas)
+        for meta in MetaMensual.objects.filter(año=año_actual)
+    }
 
     forecast_metas = [metas_db.get(m, 0.0) for m in range(1, 13)]
 
@@ -287,9 +276,17 @@ def productos(request):
     cat_filter = request.GET.get('categoria')
     marca_filter = request.GET.get('marca')
     search_query = request.GET.get('buscar', '').strip()
+    codigo_query = request.GET.get('codigo', '').strip()
     
     # Queryset base con stock total por producto (unificado con el producto)
-    productos_qs = Producto.objects.select_related('categoria', 'marca').annotate(
+    productos_qs = Producto.objects.select_related(
+        'categoria', 'marca', 'estilo', 'tipo'
+    ).prefetch_related(
+        Prefetch(
+            'stock_items',
+            queryset=ProductoStock.objects.select_related('color', 'talle'),
+        )
+    ).annotate(
         stock_total=Coalesce(Sum('stock_items__stock'), Value(0))
     ).all()
     
@@ -299,6 +296,8 @@ def productos(request):
             Q(codigo__icontains=search_query)
             | Q(nombre__icontains=search_query)
         )
+    if codigo_query:
+        productos_qs = productos_qs.filter(codigo__icontains=codigo_query)
     if cat_filter and cat_filter.isdigit():
         categoria_ids = {int(cat_filter)}
         pendientes = list(categoria_ids)
@@ -329,8 +328,15 @@ def productos(request):
         
     productos_qs = productos_qs.order_by(db_field)
     
+    productos = list(productos_qs)
+    for producto in productos:
+        producto.stock_matrix = _stock_matrix_context(
+            producto,
+            stock_items=producto.stock_items.all(),
+        )
+
     context = {
-        'productos': productos_qs,
+        'productos': productos,
         'categorias': Categoria.objects.all().order_by('parent__nombre', 'nombre'),
         'marcas': Marca.objects.all(),
         'current_sort': sort_by,
@@ -338,19 +344,28 @@ def productos(request):
         'current_cat': cat_filter,
         'current_marca': marca_filter,
         'search_query': search_query,
+        'codigo_query': codigo_query,
+        'expand_product_details': bool(
+            (cat_filter and cat_filter.isdigit())
+            or (marca_filter and marca_filter.isdigit())
+            or search_query
+            or codigo_query
+        ),
     }
     
     return render(request, 'custom_admin/productos.html', context)
 
-def _stock_matrix_context(producto, post_data=None):
+def _stock_matrix_context(producto, post_data=None, stock_items=None):
     """Matriz de stock (talle x color) de un producto, lista para el template.
 
     Si se pasa ``post_data`` se usan los valores enviados en el formulario, para
     que los totales reflejen lo que el usuario está editando antes de guardar.
     """
-    stock_items = list(
-        ProductoStock.objects.filter(producto=producto).select_related('color', 'talle')
-    )
+    if stock_items is None:
+        stock_items = ProductoStock.objects.filter(
+            producto=producto
+        ).select_related('color', 'talle')
+    stock_items = list(stock_items)
     colores = {}
     talles = {}
     cantidades = {}
@@ -928,14 +943,14 @@ def agregar_estilo(request):
         form = EstiloForm(request.POST)
         if form.is_valid():
             form.save()
-            messages.success(request, 'Estilo creado exitosamente')
+            messages.success(request, 'Corte creado exitosamente')
             return redirect('estilos')
     else:
         form = EstiloForm()
 
     return render(request, 'custom_admin/estilo_form.html', {
         'form': form,
-        'title': 'Agregar estilo',
+        'title': 'Agregar corte',
     })
 
 
@@ -949,14 +964,14 @@ def editar_estilo(request, pk):
         form = EstiloForm(request.POST, instance=estilo)
         if form.is_valid():
             form.save()
-            messages.success(request, 'Estilo actualizado exitosamente')
+            messages.success(request, 'Corte actualizado exitosamente')
             return redirect('estilos')
     else:
         form = EstiloForm(instance=estilo)
 
     return render(request, 'custom_admin/estilo_form.html', {
         'form': form,
-        'title': 'Editar estilo',
+        'title': 'Editar corte',
     })
 
 
@@ -968,12 +983,12 @@ def eliminar_estilo(request, pk):
     estilo = get_object_or_404(Estilo, pk=pk)
     if request.method == 'POST':
         estilo.delete()
-        messages.success(request, 'Estilo eliminado exitosamente')
+        messages.success(request, 'Corte eliminado exitosamente')
         return redirect('estilos')
 
     return render(request, 'custom_admin/confirm_eliminar.html', {
         'object': estilo,
-        'type': 'estilo',
+        'type': 'corte',
     })
 
 
@@ -1274,6 +1289,7 @@ def _producto_recepcion_data(producto):
         'codigo': producto.codigo,
         'precio': float(producto.precio),
         'marca_id': producto.marca_id,
+        'calce': producto.calce,
         'estilo_id': producto.estilo_id,
         'tipo_id': producto.tipo_id,
     }
@@ -1313,6 +1329,7 @@ def recibir_stock(request):
             color = form.cleaned_data['color']
             talle = form.cleaned_data['talle']
             marca = form.cleaned_data.get('marca')
+            calce = form.cleaned_data.get('calce')
             estilo = form.cleaned_data.get('estilo')
             tipo = form.cleaned_data.get('tipo')
             cantidad = form.cleaned_data.get('cantidad') or 1
@@ -1338,11 +1355,14 @@ def recibir_stock(request):
                     'No se modificó el stock.',
                 )
             else:
-                # Si se enviaron marca, estilo o tipo, actualizar el producto
+                # Si se enviaron marca, corte o tipo, actualizar el producto
                 campos_a_actualizar = []
                 if 'marca' in request.POST and producto.marca != marca:
                     producto.marca = marca
                     campos_a_actualizar.append('marca')
+                if calce and producto.calce != calce:
+                    producto.calce = calce
+                    campos_a_actualizar.append('calce')
                 if estilo is not None and producto.estilo != estilo:
                     producto.estilo = estilo
                     campos_a_actualizar.append('estilo')
@@ -1415,7 +1435,7 @@ def recibir_stock(request):
 def api_modificar_stock(request):
     """Aplica correcciones sobre el producto/variante ya detectado en la recepción.
 
-    No suma stock: corrige marca/estilo/tipo del producto y mueve el stock de la
+    No suma stock: corrige marca/corte/tipo del producto y mueve el stock de la
     variante elegida cuando se cambió el color o el talle cargados por error.
     """
     if not request.user.is_staff:
@@ -1431,6 +1451,7 @@ def api_modificar_stock(request):
     color = form.cleaned_data['color']
     talle = form.cleaned_data['talle']
     marca = form.cleaned_data.get('marca')
+    calce = form.cleaned_data.get('calce')
     estilo = form.cleaned_data.get('estilo')
     tipo = form.cleaned_data.get('tipo')
     codigo = form.cleaned_data['codigo']
@@ -1455,6 +1476,9 @@ def api_modificar_stock(request):
         if 'marca' in request.POST and producto.marca != marca:
             producto.marca = marca
             cambios.append('marca')
+        if calce and producto.calce != calce:
+            producto.calce = calce
+            cambios.append('calce')
         if estilo is not None and producto.estilo != estilo:
             producto.estilo = estilo
             cambios.append('estilo')
@@ -1512,7 +1536,9 @@ def api_modificar_stock(request):
     if cambio_variante:
         descripcion_cambios.append(f'color {color.nombre}, talle {talle.abbreviation}')
     if 'estilo' in cambios:
-        descripcion_cambios.append('estilo')
+        descripcion_cambios.append('corte')
+    if 'calce' in cambios:
+        descripcion_cambios.append('calce')
     if 'tipo' in cambios:
         descripcion_cambios.append('tipo de tela')
 
@@ -1700,6 +1726,10 @@ def api_crear_producto_rapido(request):
 
     estilo_id = request.POST.get('estilo')
     tipo_id = request.POST.get('tipo')
+    calce = request.POST.get('calce', '').strip()
+    valid_calces = {value for value, _ in Producto.CALCE_CHOICES}
+    if calce and calce not in valid_calces:
+        return JsonResponse({'success': False, 'error': 'El calce seleccionado no es válido.'})
 
     try:
         precio_val = float(precio) if precio else 0.0
@@ -1714,6 +1744,7 @@ def api_crear_producto_rapido(request):
             nombre=nombre,
             precio=precio_val,
             descripcion=descripcion,
+            calce=calce,
             estilo_id=estilo_id if estilo_id else None,
             tipo_id=tipo_id if tipo_id else None,
             esta_activo=True,
@@ -1739,7 +1770,7 @@ def api_agregar_estilo(request):
     order = request.POST.get('order', 0)
 
     if not nombre:
-        return JsonResponse({'success': False, 'error': 'El nombre del estilo es obligatorio.'})
+        return JsonResponse({'success': False, 'error': 'El nombre del corte es obligatorio.'})
 
     if Estilo.objects.filter(nombre__iexact=nombre).exists():
         estilo_existente = Estilo.objects.filter(nombre__iexact=nombre).first()
@@ -1747,7 +1778,7 @@ def api_agregar_estilo(request):
             'success': True,
             'id': estilo_existente.id,
             'nombre': estilo_existente.nombre,
-            'mensaje': 'El estilo ya existía y fue seleccionado.',
+            'mensaje': 'El corte ya existía y fue seleccionado.',
         })
 
     try:
@@ -2026,7 +2057,7 @@ def _generar_tspl_50x25(items, opts):
                 if talle:
                     parts.append(f"TALLE:{talle}")
                 if estilo:
-                    parts.append(f"ESTILO:{estilo}")
+                    parts.append(f"CORTE:{estilo}")
                 if tipo:
                     parts.append(f"TIPO:{tipo}")
                 qr_data = ' | '.join(parts)
@@ -2200,3 +2231,175 @@ def api_renovar_todos_codigos(request):
         })
     except Exception as e:
         return JsonResponse({'success': False, 'error': str(e)}, status=500)
+
+
+# ==================== MÓDULOS ERP / POS (0 mi sistema) ====================
+
+@login_required(login_url='login')
+def ventas_panel(request):
+    if not request.user.is_staff:
+        return redirect('inicio')
+
+    ventas = (
+        Venta.objects.select_related('cliente', 'vendedor')
+        .prefetch_related('items', 'pagos')
+        .order_by('-fecha')[:200]
+    )
+    return render(request, 'custom_admin/ventas.html', {
+        'ventas': ventas,
+    })
+
+
+@login_required(login_url='login')
+def pedidos_panel(request):
+    if not request.user.is_staff:
+        return redirect('inicio')
+
+    if request.method == 'POST':
+        pedido_id = request.POST.get('pedido_id')
+        estado = request.POST.get('estado_pago')
+        pedido = Pedido.objects.filter(id=pedido_id).first()
+        if pedido and estado in {'pendiente', 'pagado', 'fallido'}:
+            pedido.estado_pago = estado
+            pedido.save(update_fields=['estado_pago'])
+            messages.success(request, f'Pedido #{pedido.id} actualizado.')
+        return redirect('pedidos_panel')
+
+    pedidos = (
+        Pedido.objects.select_related('usuario', 'cupon')
+        .prefetch_related('items')
+        .order_by('-fecha_creacion')[:200]
+    )
+    return render(request, 'custom_admin/pedidos.html', {
+        'pedidos': pedidos,
+    })
+
+
+@login_required(login_url='login')
+def cupones_panel(request):
+    if not request.user.is_staff:
+        return redirect('inicio')
+
+    if request.method == 'POST':
+        accion = request.POST.get('accion')
+        if accion == 'crear_cupon':
+            codigo = request.POST.get('codigo', '').strip().upper()
+            descuento = request.POST.get('descuento_porcentaje') or 0
+            if codigo:
+                cupon, creado = Cupon.objects.get_or_create(
+                    codigo=codigo,
+                    defaults={
+                        'descuento_porcentaje': descuento,
+                        'activo': True,
+                    },
+                )
+                if creado:
+                    messages.success(request, f'Cupón "{codigo}" creado.')
+                else:
+                    messages.warning(request, f'Ya existe el cupón "{codigo}".')
+        elif accion == 'toggle_cupon':
+            cupon = Cupon.objects.filter(id=request.POST.get('cupon_id')).first()
+            if cupon:
+                cupon.activo = not cupon.activo
+                cupon.save(update_fields=['activo'])
+                messages.success(request, f'Cupón "{cupon.codigo}" actualizado.')
+        return redirect('cupones_panel')
+
+    return render(request, 'custom_admin/cupones.html', {
+        'cupones': Cupon.objects.order_by('-id').all(),
+    })
+
+@login_required(login_url='login')
+def proveedores_panel(request):
+    if not request.user.is_staff:
+        return redirect('home')
+    from productos.models import Proveedor, PedidoProveedor, VencimientoProveedor
+    if request.method == 'POST':
+        accion = request.POST.get('accion')
+        if accion == 'crear_proveedor':
+            nombre = request.POST.get('nombre', '').strip()
+            if nombre:
+                Proveedor.objects.create(
+                    nombre=nombre,
+                    cuit=request.POST.get('cuit', '').strip(),
+                    telefono=request.POST.get('telefono', '').strip(),
+                    email=request.POST.get('email', '').strip(),
+                )
+                messages.success(request, f'Proveedor "{nombre}" creado.')
+        elif accion == 'pagar_vencimiento':
+            vid = request.POST.get('vencimiento_id')
+            VencimientoProveedor.objects.filter(id=vid).update(pagado=True)
+            messages.success(request, 'Vencimiento marcado como pagado.')
+        return redirect('proveedores_panel')
+    return render(request, 'custom_admin/proveedores.html', {
+        'proveedores': Proveedor.objects.all(),
+        'pedidos': PedidoProveedor.objects.select_related('proveedor').all()[:50],
+        'vencimientos': VencimientoProveedor.objects.select_related('proveedor').all()[:50],
+    })
+
+
+@login_required(login_url='login')
+def vendedores_tarjetas_panel(request):
+    if not request.user.is_staff:
+        return redirect('home')
+    from productos.models import Vendedor, Tarjeta
+    if request.method == 'POST':
+        accion = request.POST.get('accion')
+        if accion == 'crear_vendedor':
+            nombre = request.POST.get('nombre', '').strip()
+            if nombre:
+                Vendedor.objects.create(
+                    nombre=nombre,
+                    telefono=request.POST.get('telefono', '').strip(),
+                    comision=request.POST.get('comision') or 0,
+                )
+                messages.success(request, f'Vendedor "{nombre}" agregado.')
+        elif accion == 'crear_tarjeta':
+            nombre = request.POST.get('nombre', '').strip()
+            if nombre:
+                Tarjeta.objects.create(
+                    nombre=nombre,
+                    cuotas=int(request.POST.get('cuotas') or 1),
+                    recargo=request.POST.get('recargo') or 0,
+                )
+                messages.success(request, f'Plan de tarjeta "{nombre}" agregado.')
+        return redirect('vendedores_tarjetas_panel')
+    return render(request, 'custom_admin/vendedores_tarjetas.html', {
+        'vendedores': Vendedor.objects.all(),
+        'tarjetas': Tarjeta.objects.all(),
+    })
+
+
+@login_required(login_url='login')
+def caja_promos_panel(request):
+    if not request.user.is_staff:
+        return redirect('home')
+    from productos.models import MovimientoCaja, RubroCaja, Promocion
+    if request.method == 'POST':
+        accion = request.POST.get('accion')
+        if accion == 'crear_promo':
+            nombre = request.POST.get('nombre', '').strip()
+            if nombre:
+                Promocion.objects.create(
+                    nombre=nombre,
+                    descuento_pct=request.POST.get('descuento_pct') or 0,
+                    activa=True,
+                )
+                messages.success(request, f'Promoción "{nombre}" creada.')
+        elif accion == 'toggle_promo':
+            pid = request.POST.get('promo_id')
+            promo = Promocion.objects.filter(id=pid).first()
+            if promo:
+                promo.activa = not promo.activa
+                promo.save()
+        elif accion == 'crear_rubro':
+            nombre = request.POST.get('nombre', '').strip()
+            if nombre:
+                RubroCaja.objects.create(nombre=nombre, tipo=request.POST.get('tipo', 'EGRESO'))
+                messages.success(request, f'Rubro "{nombre}" creado.')
+        return redirect('caja_promos_panel')
+    return render(request, 'custom_admin/caja_promos.html', {
+        'movimientos': MovimientoCaja.objects.select_related('rubro').all()[:60],
+        'rubros': RubroCaja.objects.all(),
+        'promociones': Promocion.objects.all(),
+    })
