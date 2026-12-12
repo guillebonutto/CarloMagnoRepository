@@ -1,7 +1,72 @@
 from django import forms
+from django.conf import settings
+from django.core.cache import cache
 from django.db.models import Q
 from django.utils.html import format_html
-from productos.models import Color, Estilo, Marca, Producto, Talle, Tipo
+from productos.cache_keys import (
+    PRODUCT_FORM_CHOICES_CACHE_KEY,
+    PRODUCT_FORM_CHOICES_CACHE_TIMEOUT,
+)
+from productos.models import Calce, Categoria, Color, Estilo, Marca, Producto, Talle, Tipo
+
+
+def _product_form_choices():
+    choices = cache.get(PRODUCT_FORM_CHOICES_CACHE_KEY) if settings.DEBUG else None
+    if choices is not None:
+        return choices
+
+    choices = {
+        'categorias': [
+            (
+                pk,
+                '{} > {}'.format(parent_name, name) if parent_name else name,
+            )
+            for pk, name, parent_name in Categoria.objects.order_by(
+                'nombre',
+            ).values_list('pk', 'nombre', 'parent__nombre')
+        ],
+        'colores': [
+            (
+                pk,
+                format_html(
+                    '<span class="color-swatch" style="background-color: {};" aria-hidden="true"></span>'
+                    '<span class="color-option-name">{}</span>',
+                    hex_code or '#000000',
+                    name,
+                ),
+            )
+            for pk, hex_code, name in Color.objects.order_by(
+                'order', 'nombre',
+            ).values_list('pk', 'hex_code', 'nombre')
+        ],
+        'marcas': list(
+            Marca.objects.order_by('nombre').values_list('pk', 'nombre'),
+        ),
+        'talles': list(
+            Talle.objects.order_by('order', 'nombre').values_list(
+                'pk', 'abbreviation',
+            ),
+        ),
+        'estilos': list(
+            Estilo.objects.order_by('order', 'nombre').values_list(
+                'pk', 'nombre', 'esta_activo',
+            ),
+        ),
+        'tipos': list(
+            Tipo.objects.order_by('order', 'nombre').values_list(
+                'pk', 'nombre', 'esta_activo',
+            ),
+        ),
+    }
+
+    if settings.DEBUG:
+        cache.set(
+            PRODUCT_FORM_CHOICES_CACHE_KEY,
+            choices,
+            timeout=PRODUCT_FORM_CHOICES_CACHE_TIMEOUT,
+        )
+    return choices
+
 
 class ProductoForm(forms.ModelForm):
     colores = forms.ModelMultipleChoiceField(
@@ -35,6 +100,16 @@ class ProductoForm(forms.ModelForm):
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
+        calce_choices = list(Producto.CALCE_CHOICES)
+        known_calces = {value for value, _ in calce_choices}
+        calce_choices.extend(
+            (nombre, nombre)
+            for nombre in Calce.objects.order_by('nombre').values_list(
+                'nombre', flat=True,
+            )
+            if nombre not in known_calces
+        )
+        self.fields['calce'].choices = [('', '---------'), *calce_choices]
         self.fields['colores'].label_from_instance = lambda obj: format_html(
             '<span class="color-swatch" style="background-color: {};" aria-hidden="true"></span>'
             '<span class="color-option-name">{}</span>',
@@ -43,6 +118,9 @@ class ProductoForm(forms.ModelForm):
         )
         self.fields['colores'].queryset = Color.objects.order_by('order', 'nombre')
         self.fields['talles'].queryset = Talle.objects.order_by('order', 'nombre')
+        self.fields['categoria'].queryset = Categoria.objects.select_related(
+            'parent',
+        ).order_by('nombre')
         self.fields['categoria'].label = 'Categoría / subcategoría'
         self.fields['categoria'].help_text = (
             'Elegí la prenda, por ejemplo: Sastrería > Pantalones, '
@@ -69,14 +147,34 @@ class ProductoForm(forms.ModelForm):
         self.fields['tipo'].queryset = Tipo.objects.filter(
             tipo_filter,
         ).order_by('order', 'nombre')
-        if self.instance.pk:
-            stock_variants = self.instance.stock_items.all()
-            self.initial['colores'] = stock_variants.values_list(
-                'color_id', flat=True,
-            ).distinct()
-            self.initial['talles'] = stock_variants.values_list(
-                'talle_id', flat=True,
-            ).distinct()
+        if not self.is_bound:
+            catalog_choices = _product_form_choices()
+            self.fields['colores'].choices = catalog_choices['colores']
+            self.fields['talles'].choices = catalog_choices['talles']
+            self.fields['categoria'].choices = [
+                ('', self.fields['categoria'].empty_label),
+                *catalog_choices['categorias'],
+            ]
+            self.fields['marca'].choices = [
+                ('', self.fields['marca'].empty_label),
+                *catalog_choices['marcas'],
+            ]
+            self.fields['estilo'].choices = [
+                ('', self.fields['estilo'].empty_label),
+                *[
+                    (pk, nombre)
+                    for pk, nombre, esta_activo in catalog_choices['estilos']
+                    if esta_activo or pk == self.instance.estilo_id
+                ],
+            ]
+            self.fields['tipo'].choices = [
+                ('', self.fields['tipo'].empty_label),
+                *[
+                    (pk, nombre)
+                    for pk, nombre, esta_activo in catalog_choices['tipos']
+                    if esta_activo or pk == self.instance.tipo_id
+                ],
+            ]
         self.fields['talles'].label_from_instance = lambda obj: obj.abbreviation
 
     def save(self, commit=True):
@@ -143,5 +241,15 @@ class IngresoStockPorLectorForm(forms.Form):
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
+        calce_choices = list(Producto.CALCE_CHOICES)
+        known_calces = {value for value, _ in calce_choices}
+        calce_choices.extend(
+            (nombre, nombre)
+            for nombre in Calce.objects.order_by('nombre').values_list(
+                'nombre', flat=True,
+            )
+            if nombre not in known_calces
+        )
+        self.fields['calce'].choices = [('', '---------'), *calce_choices]
         if 'talle' in self.fields:
             self.fields['talle'].label_from_instance = lambda obj: obj.abbreviation or obj.nombre

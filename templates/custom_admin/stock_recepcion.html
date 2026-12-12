@@ -136,7 +136,10 @@
 				</div>
 
 				<div class="attribute-full-col">
-					<label class="field-micro-label" for="{{ form.calce.id_for_label }}">Calce / fit</label>
+					<div class="section-label-with-action">
+						<label class="field-micro-label" for="{{ form.calce.id_for_label }}">Calce / fit</label>
+						<button type="button" class="link-quick-add" id="btn-quick-add-calce">+ Calce</button>
+					</div>
 					<div class="content-select" data-searchable="true">
 						{{ form.calce }}
 					</div>
@@ -157,6 +160,7 @@
 				<div class="attribute-full-col" id="marca-section">
 					<div class="section-label-with-action">
 						<label for="{{ form.marca.id_for_label }}" class="field-micro-label">Marca</label>
+						<button type="button" class="link-quick-add" id="btn-quick-add-marca">+ Marca</button>
 					</div>
 					<div class="content-select" data-searchable="true">
 						{{ form.marca }}
@@ -229,6 +233,50 @@
 			</div>
 		</div>
 	</form>
+</div>
+
+<!-- Modal Rápido para Crear Calce -->
+<div class="quick-modal" id="modal-quick-calce" style="display: none;">
+	<div class="quick-modal-dialog" role="dialog" aria-modal="true">
+		<div class="quick-modal-header">
+			<h4>Nuevo Calce / fit</h4>
+			<button type="button" class="quick-modal-close" data-close-modal="modal-quick-calce">&times;</button>
+		</div>
+		<form id="form-quick-calce">
+			<div class="quick-modal-body">
+				<div class="quick-modal-field">
+					<label for="quick-calce-nombre">Nombre del calce *</label>
+					<input type="text" id="quick-calce-nombre" name="nombre" placeholder="Ej: Bootcut" maxlength="100" required>
+				</div>
+			</div>
+			<div class="quick-modal-footer">
+				<button type="button" class="btn btn-secondary" data-close-modal="modal-quick-calce">Cancelar</button>
+				<button type="submit" class="btn btn-primary">Crear y Seleccionar</button>
+			</div>
+		</form>
+	</div>
+</div>
+
+<!-- Modal Rápido para Crear Marca -->
+<div class="quick-modal" id="modal-quick-marca" style="display: none;">
+	<div class="quick-modal-dialog" role="dialog" aria-modal="true">
+		<div class="quick-modal-header">
+			<h4>Nueva Marca</h4>
+			<button type="button" class="quick-modal-close" data-close-modal="modal-quick-marca">&times;</button>
+		</div>
+		<form id="form-quick-marca">
+			<div class="quick-modal-body">
+				<div class="quick-modal-field">
+					<label for="quick-marca-nombre">Nombre de la marca *</label>
+					<input type="text" id="quick-marca-nombre" name="nombre" placeholder="Ej: Carlo Magno" maxlength="100" required>
+				</div>
+			</div>
+			<div class="quick-modal-footer">
+				<button type="button" class="btn btn-secondary" data-close-modal="modal-quick-marca">Cancelar</button>
+				<button type="submit" class="btn btn-primary">Crear y Seleccionar</button>
+			</div>
+		</form>
+	</div>
 </div>
 
 <!-- Modal Rápido para Crear Color -->
@@ -991,7 +1039,7 @@
 		}
 	});
 
-	// Modales Rápidos (Color, Talle, Estilo, Tipo)
+	// Modales Rápidos (Color, Talle, Estilo, Tipo, Calce, Marca)
 	function setupModal(triggerBtnId, modalId, formId, endpoint, targetSelect, focusInputId, isTalle = false) {
 		const triggerBtn = document.getElementById(triggerBtnId);
 		const modal = document.getElementById(modalId);
@@ -1032,12 +1080,15 @@
 
 				const result = await response.json();
 				if (result.success) {
-					let option = targetSelect.querySelector(`option[value="${result.id}"]`);
+					const optionValue = result.value !== undefined ? result.value : result.id;
+					let option = Array.from(targetSelect.options).find(
+						item => item.value === String(optionValue)
+					);
 					if (!option) {
-						option = new Option(result.nombre, result.id, true, true);
+						option = new Option(result.nombre, optionValue, true, true);
 						targetSelect.add(option);
 					}
-					targetSelect.value = result.id;
+					targetSelect.value = optionValue;
 					closeModal();
 
 					if (isTalle) {
@@ -1061,6 +1112,8 @@
 	setupModal('btn-quick-add-talle', 'modal-quick-talle', 'form-quick-talle', '{% url "api_agregar_talle" %}', talleSelect, 'quick-talle-abbr', true);
 	setupModal('btn-quick-add-estilo', 'modal-quick-estilo', 'form-quick-estilo', '{% url "api_agregar_estilo" %}', estiloSelect, 'quick-estilo-nombre');
 	setupModal('btn-quick-add-tipo', 'modal-quick-tipo', 'form-quick-tipo', '{% url "api_agregar_tipo" %}', tipoSelect, 'quick-tipo-nombre');
+	setupModal('btn-quick-add-calce', 'modal-quick-calce', 'form-quick-calce', '{% url "api_agregar_calce" %}', calceSelect, 'quick-calce-nombre');
+	setupModal('btn-quick-add-marca', 'modal-quick-marca', 'form-quick-marca', '{% url "api_agregar_marca_recepcion" %}', marcaSelect, 'quick-marca-nombre');
 
 	// Registrar Producto Inexistente
 	const modalQuickProd = document.getElementById('modal-quick-producto');

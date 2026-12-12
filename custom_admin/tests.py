@@ -8,12 +8,15 @@ from types import SimpleNamespace
 from django.apps import apps as django_apps
 from django.contrib.auth import get_user_model
 from django.core import mail
+from django.core.cache import cache
 from django.db import connections
 from django.test import TestCase, override_settings
 from django.urls import reverse
 from django.utils import timezone
 
-from productos.models import Categoria, Color, Estilo, Marca, Pedido, Producto, ProductoStock, Talle, Tipo
+from productos.forms import ProductoForm
+from productos.cache_keys import PRODUCT_FORM_CHOICES_CACHE_KEY
+from productos.models import Calce, Categoria, Color, Estilo, Marca, Pedido, Producto, ProductoStock, Talle, Tipo
 
 
 @override_settings(EMAIL_BACKEND='django.core.mail.backends.locmem.EmailBackend')
@@ -97,6 +100,7 @@ class PanelPasswordTests(TestCase):
 
 class PanelProductEditTests(TestCase):
     def setUp(self):
+        cache.delete(PRODUCT_FORM_CHOICES_CACHE_KEY)
         self.admin = get_user_model().objects.create_user(
             username='product-admin',
             password='Test-Password-739!',
@@ -112,6 +116,10 @@ class PanelProductEditTests(TestCase):
             marca=self.original_brand,
         )
         self.client.force_login(self.admin)
+
+    def tearDown(self):
+        cache.delete(PRODUCT_FORM_CHOICES_CACHE_KEY)
+        super().tearDown()
 
     def test_product_list_can_filter_by_code_and_preserves_filter_when_sorting(self):
         other_product = Producto.objects.create(
@@ -135,6 +143,33 @@ class PanelProductEditTests(TestCase):
             response,
             'id="producto-detalle-{}" hidden'.format(self.product.pk),
         )
+
+    def test_product_list_searches_code_name_or_brand_in_one_query(self):
+        other_product = Producto.objects.create(
+            codigo='OTHER-003',
+            nombre='Otra prenda',
+            descripcion='Prenda sin coincidencias',
+            precio='200.00',
+            marca=self.updated_brand,
+        )
+
+        for search_term in (
+            self.product.codigo,
+            self.product.nombre,
+            self.original_brand.nombre,
+        ):
+            response = self.client.get(
+                reverse('admin_productos'),
+                {'buscar': search_term},
+            )
+
+            self.assertEqual(response.status_code, 200)
+            self.assertContains(response, self.product.codigo)
+            self.assertNotContains(response, other_product.codigo)
+            self.assertContains(
+                response,
+                'placeholder="Buscar por código, nombre o marca"',
+            )
 
     def test_product_list_expands_product_details_and_stock_variants(self):
         self.product.calce = 'SEMICHUPIN'
@@ -232,6 +267,17 @@ class PanelProductEditTests(TestCase):
         self.assertContains(edit_response, 'Corte Chino')
         self.assertContains(edit_response, 'Slim / Entallado')
 
+    def test_new_product_form_has_quick_add_for_calce_brand_and_cut(self):
+        response = self.client.get(reverse('agregar_producto'))
+
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, '>+ Marca</button>')
+        self.assertContains(response, '>+ Calce</button>')
+        self.assertContains(response, '>+ Corte</button>')
+        self.assertContains(response, reverse('api_agregar_marca_recepcion'))
+        self.assertContains(response, reverse('api_agregar_calce'))
+        self.assertContains(response, reverse('api_agregar_estilo'))
+
     def test_edit_product_color_choices_are_named_and_clickable(self):
         Color.objects.create(nombre='Azul para elegir', hex_code='#0000FF')
 
@@ -259,6 +305,14 @@ class PanelProductEditTests(TestCase):
         )
 
         self.assertEqual(response.status_code, 200)
+        self.assertIn(
+            str(color.pk),
+            [str(value) for value in response.context['form']['colores'].value()],
+        )
+        self.assertIn(
+            str(talle.pk),
+            [str(value) for value in response.context['form']['talles'].value()],
+        )
         self.assertContains(response, 'Guardar variantes y stock')
         self.assertRegex(
             response.content.decode(),
@@ -271,6 +325,54 @@ class PanelProductEditTests(TestCase):
             response.content.index(b'class="stock-matrix-wrap"'),
             response.content.index(b'Imagen del Producto'),
         )
+
+    @override_settings(DEBUG=True)
+    def test_category_parent_labels_render_without_n_plus_one(self):
+        root = Categoria.objects.create(nombre='Categoría raíz')
+        Categoria.objects.create(nombre='Subcategoría uno', parent=root)
+        Categoria.objects.create(nombre='Subcategoría dos', parent=root)
+
+        with self.assertNumQueries(6):
+            form = ProductoForm(instance=self.product)
+            choices = [
+                label for _, label in form.fields['categoria'].choices
+            ]
+
+        self.assertIn('Categoría raíz > Subcategoría uno', choices)
+
+    @override_settings(DEBUG=True)
+    def test_product_form_catalog_choices_are_cached_between_forms(self):
+        cache.delete(PRODUCT_FORM_CHOICES_CACHE_KEY)
+        field_names = (
+            'colores',
+            'talles',
+            'categoria',
+            'marca',
+            'estilo',
+            'tipo',
+        )
+
+        with self.assertNumQueries(6):
+            first_form = ProductoForm(instance=self.product)
+            for name in field_names:
+                list(first_form.fields[name].choices)
+
+        for name in ('categoria', 'marca', 'estilo', 'tipo'):
+            self.assertEqual(list(first_form.fields[name].choices)[0][0], '')
+
+        with self.assertNumQueries(0):
+            second_form = ProductoForm(instance=self.product)
+            for name in field_names:
+                list(second_form.fields[name].choices)
+
+    @override_settings(DEBUG=True)
+    def test_catalog_changes_invalidate_product_form_choices(self):
+        cache.set(PRODUCT_FORM_CHOICES_CACHE_KEY, {'cached': True}, timeout=30)
+
+        with self.captureOnCommitCallbacks(execute=True):
+            Color.objects.create(nombre='Nuevo color')
+
+        self.assertIsNone(cache.get(PRODUCT_FORM_CHOICES_CACHE_KEY))
 
     def test_chino_category_migration_preserves_fabric_types(self):
         pants = Categoria.objects.filter(
@@ -760,7 +862,53 @@ class PanelReceiveStockModificationTests(TestCase):
         self.assertContains(page, 'id="btn-modify-stock"')
         self.assertContains(page, 'Modificar')
         self.assertContains(page, 'name="marca"')
+        self.assertContains(page, 'id="btn-quick-add-calce"')
+        self.assertContains(page, 'id="btn-quick-add-marca"')
         self.assertContains(page, self.modify_url)
+
+    def test_quick_add_calce_is_reusable_in_stock_form_and_product_updates(self):
+        response = self.client.post(
+            reverse('api_agregar_calce'),
+            {'nombre': 'Bootcut'},
+        )
+
+        self.assertEqual(response.status_code, 200)
+        data = response.json()
+        self.assertTrue(data['success'], data)
+        self.assertEqual(data['value'], 'Bootcut')
+        self.assertIn(
+            ('Bootcut', 'Bootcut'),
+            self.client.get(self.receive_url).context['form'].fields['calce'].choices,
+        )
+        self.assertIn(
+            ('Bootcut', 'Bootcut'),
+            ProductoForm(instance=self.producto).fields['calce'].choices,
+        )
+
+        response = self.client.post(
+            self.modify_url,
+            self._payload(calce='Bootcut'),
+        )
+
+        self.assertTrue(response.json()['success'], response.json())
+        self.producto.refresh_from_db()
+        self.assertEqual(self.producto.calce, 'Bootcut')
+        self.assertTrue(Calce.objects.filter(nombre='Bootcut').exists())
+
+    def test_quick_add_brand_creates_or_reuses_brand(self):
+        url = reverse('api_agregar_marca_recepcion')
+        response = self.client.post(url, {'nombre': 'Marca rápida'})
+
+        self.assertEqual(response.status_code, 200)
+        data = response.json()
+        self.assertTrue(data['success'], data)
+        marca_id = data['id']
+
+        response = self.client.post(url, {'nombre': 'marca rápida'})
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()['id'], marca_id)
+        self.assertEqual(Marca.objects.filter(nombre__iexact='Marca rápida').count(), 1)
 
     def test_modify_updates_brand_without_creating_brand_or_changing_stock(self):
         marcas_iniciales = Marca.objects.count()

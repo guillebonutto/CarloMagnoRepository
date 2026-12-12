@@ -33,6 +33,126 @@
 	margin-bottom: 20px;
 }
 
+.catalog-field-heading {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 12px;
+	margin-bottom: 8px;
+}
+
+.catalog-field-heading label {
+	margin-bottom: 0;
+}
+
+.catalog-quick-add-button {
+	padding: 0;
+	border: 0;
+	background: transparent;
+	color: #7f1d1d;
+	font-size: 0.88em;
+	font-weight: 700;
+	cursor: pointer;
+	white-space: nowrap;
+}
+
+.catalog-quick-add-button:hover {
+	color: #991b1b;
+	text-decoration: underline;
+}
+
+.catalog-quick-modal[hidden] {
+	display: none;
+}
+
+.catalog-quick-modal {
+	position: fixed;
+	inset: 0;
+	z-index: 99999;
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	padding: 16px;
+	background: rgba(15, 23, 42, 0.7);
+}
+
+.catalog-quick-modal-dialog {
+	width: 100%;
+	max-width: 440px;
+	overflow: hidden;
+	border-radius: 14px;
+	background: #fff;
+	box-shadow: 0 20px 30px rgba(0, 0, 0, 0.25);
+}
+
+.catalog-quick-modal-header,
+.catalog-quick-modal-footer {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 12px;
+	padding: 14px 18px;
+	background: #f8fafc;
+}
+
+.catalog-quick-modal-header {
+	border-bottom: 1px solid #e2e8f0;
+}
+
+.catalog-quick-modal-header h2 {
+	margin: 0;
+	font-size: 1.05rem;
+	font-weight: 700;
+	color: #1e293b;
+}
+
+.catalog-quick-modal-close {
+	border: 0;
+	background: transparent;
+	color: #64748b;
+	font-size: 1.5rem;
+	line-height: 1;
+	cursor: pointer;
+}
+
+.catalog-quick-modal-body {
+	display: flex;
+	flex-direction: column;
+	gap: 8px;
+	padding: 18px;
+}
+
+.catalog-quick-modal-body label {
+	font-size: 0.9rem;
+	font-weight: 600;
+	color: #334155;
+}
+
+.catalog-quick-modal-body input {
+	width: 100%;
+	min-height: 42px;
+	padding: 9px 12px;
+	border: 1px solid #cbd5e1;
+	border-radius: 8px;
+	font: inherit;
+}
+
+.catalog-quick-modal-body input:focus {
+	outline: 2px solid rgba(127, 29, 29, 0.2);
+	border-color: #7f1d1d;
+}
+
+.catalog-quick-modal-error {
+	margin: 0;
+	color: #b91c1c;
+	font-size: 0.9rem;
+}
+
+.catalog-quick-modal-footer {
+	justify-content: flex-end;
+	border-top: 1px solid #e2e8f0;
+}
+
 .form-group label {
 	display: block;
 	color: #333;

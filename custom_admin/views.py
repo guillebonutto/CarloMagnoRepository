@@ -10,7 +10,7 @@ from django.core.paginator import Paginator
 from django.views.decorators.http import require_POST
 from django.forms import ModelForm
 from django import forms
-from productos.models import Producto, Categoria, Color, Estilo, Tipo, Marca, Talle, Cliente, Direccion, ProductoStock, Pedido, PedidoItem, Cupon, Carrito, CarritoItem, MetaMensual, RegistroVisita, Venta
+from productos.models import Producto, Categoria, Color, Estilo, Tipo, Calce, Marca, Talle, Cliente, Direccion, ProductoStock, Pedido, PedidoItem, Cupon, Carrito, CarritoItem, MetaMensual, RegistroVisita, Venta
 from productos.forms import ProductoForm, IngresoStockPorLectorForm
 from django.db import connection, router, transaction
 from django.db.models import F, Q, Sum, Count, Avg, Value
@@ -276,8 +276,9 @@ def productos(request):
     direction = request.GET.get('direction', 'asc')
     cat_filter = request.GET.get('categoria')
     marca_filter = request.GET.get('marca')
-    search_query = request.GET.get('buscar', '').strip()
+    raw_search_query = request.GET.get('buscar', '').strip()
     codigo_query = request.GET.get('codigo', '').strip()
+    search_query = raw_search_query or codigo_query
     
     # Queryset base con stock total por producto (unificado con el producto)
     productos_qs = Producto.objects.select_related(
@@ -287,12 +288,15 @@ def productos(request):
     ).all()
     
     # Aplicar filtros
-    if search_query:
+    if raw_search_query:
         productos_qs = productos_qs.filter(
             Q(codigo__icontains=search_query)
             | Q(nombre__icontains=search_query)
+            | Q(marca__nombre__icontains=search_query)
         )
-    if codigo_query:
+    elif codigo_query:
+        productos_qs = productos_qs.filter(codigo__icontains=codigo_query)
+    if codigo_query and raw_search_query:
         productos_qs = productos_qs.filter(codigo__icontains=codigo_query)
     if cat_filter and cat_filter.isdigit():
         categoria_ids = {int(cat_filter)}
@@ -499,8 +503,14 @@ def editar_producto(request, pk):
                 selected_talles=form.cleaned_data.get('talles', ()),
             )
     else:
-        form = ProductoForm(instance=producto)
         stock_context = _stock_matrix_context(producto)
+        form = ProductoForm(
+            instance=producto,
+            initial={
+                'colores': [color.pk for color in stock_context['colores']],
+                'talles': [talle.pk for talle in stock_context['talles']],
+            },
+        )
 
     context = {
         'form': form,
@@ -1689,6 +1699,57 @@ def api_agregar_color(request):
 
 
 @login_required(login_url='login')
+def api_agregar_marca_recepcion(request):
+    if not request.user.is_staff:
+        return JsonResponse({'success': False, 'error': 'No autorizado'}, status=403)
+
+    if request.method != 'POST':
+        return JsonResponse({'success': False, 'error': 'Método no permitido'}, status=405)
+
+    nombre = request.POST.get('nombre', '').strip()
+    if not nombre:
+        return JsonResponse({'success': False, 'error': 'El nombre de la marca es obligatorio.'})
+    if len(nombre) > 100:
+        return JsonResponse({'success': False, 'error': 'El nombre de la marca no puede superar los 100 caracteres.'})
+
+    marca = Marca.objects.filter(nombre__iexact=nombre).first()
+    if marca is None:
+        marca = Marca.objects.create(nombre=nombre)
+
+    return JsonResponse({
+        'success': True,
+        'id': marca.id,
+        'nombre': marca.nombre,
+    })
+
+
+@login_required(login_url='login')
+def api_agregar_calce(request):
+    if not request.user.is_staff:
+        return JsonResponse({'success': False, 'error': 'No autorizado'}, status=403)
+
+    if request.method != 'POST':
+        return JsonResponse({'success': False, 'error': 'Método no permitido'}, status=405)
+
+    nombre = request.POST.get('nombre', '').strip()
+    if not nombre:
+        return JsonResponse({'success': False, 'error': 'El nombre del calce es obligatorio.'})
+    if len(nombre) > 100:
+        return JsonResponse({'success': False, 'error': 'El nombre del calce no puede superar los 100 caracteres.'})
+
+    calce = Calce.objects.filter(nombre__iexact=nombre).first()
+    if calce is None:
+        calce = Calce.objects.create(nombre=nombre)
+
+    return JsonResponse({
+        'success': True,
+        'id': calce.id,
+        'nombre': calce.nombre,
+        'value': calce.nombre,
+    })
+
+
+@login_required(login_url='login')
 def api_agregar_talle(request):
     if not request.user.is_staff:
         return JsonResponse({'success': False, 'error': 'No autorizado'}, status=403)
@@ -1752,6 +1813,7 @@ def api_crear_producto_rapido(request):
     tipo_id = request.POST.get('tipo')
     calce = request.POST.get('calce', '').strip()
     valid_calces = {value for value, _ in Producto.CALCE_CHOICES}
+    valid_calces.update(Calce.objects.values_list('nombre', flat=True))
     if calce and calce not in valid_calces:
         return JsonResponse({'success': False, 'error': 'El calce seleccionado no es válido.'})
 

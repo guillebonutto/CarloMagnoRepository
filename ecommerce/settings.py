@@ -93,7 +93,7 @@ try:
         DATABASES['default'].setdefault('OPTIONS', {})['pool'] = {
             'min_size': 0,
             'max_size': 1,
-            'max_idle': 30,
+            'max_idle': 300,
         }
 except ImportError as exc:
     if os.environ.get('DATABASE_URL'):

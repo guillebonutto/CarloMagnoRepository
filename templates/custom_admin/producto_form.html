@@ -67,18 +67,37 @@
 			</div>
 
 			<div class="form-group">
-				<label for="{{ form.marca.id_for_label }}">Marca</label>
+				<div class="catalog-field-heading">
+					<label for="{{ form.marca.id_for_label }}">Marca</label>
+					<button type="button" class="catalog-quick-add-button" data-catalog-quick-add
+						data-title="Nueva Marca" data-label="Nombre de la marca" data-placeholder="Ej: Carlo Magno"
+						data-target-select="{{ form.marca.id_for_label }}"
+						data-endpoint="{% url 'api_agregar_marca_recepcion' %}">+ Marca</button>
+				</div>
 				{{ form.marca }} {{ form.marca.errors }}
 			</div>
 
 			<div class="form-group">
-				<label for="{{ form.calce.id_for_label }}">Calce / fit (opcional)</label>
+				<div class="catalog-field-heading">
+					<label for="{{ form.calce.id_for_label }}">Calce / fit (opcional)</label>
+					<button type="button" class="catalog-quick-add-button" data-catalog-quick-add
+						data-title="Nuevo Calce / fit" data-label="Nombre del calce" data-placeholder="Ej: Bootcut"
+						data-target-select="{{ form.calce.id_for_label }}"
+						data-endpoint="{% url 'api_agregar_calce' %}">+ Calce</button>
+				</div>
 				{{ form.calce }} {{ form.calce.errors }}
 				<small>Recto: cae derecho. Semichupín: ajustado sin apretar. Chupín: bien ajustado. Holgado: más amplio. Pinzado: uno o dos pliegues delanteros.</small>
 			</div>
 
 			<div class="form-group">
-				<label for="{{ form.estilo.id_for_label }}">Corte (opcional)</label>
+				<div class="catalog-field-heading">
+					<label for="{{ form.estilo.id_for_label }}">Corte (opcional)</label>
+					<button type="button" class="catalog-quick-add-button" data-catalog-quick-add
+						data-title="Nuevo Corte" data-label="Nombre del corte"
+						data-placeholder="Ej: Clásico, Corte Chino, Slim / Entallado"
+						data-target-select="{{ form.estilo.id_for_label }}"
+						data-endpoint="{% url 'api_agregar_estilo' %}">+ Corte</button>
+				</div>
 				{{ form.estilo }} {{ form.estilo.errors }}
 				<small>Moldería del producto: Clásico, Corte Chino o Slim / Entallado.</small>
 				<a href="{% url 'estilos' %}" class="manage-styles-link">Administrar cortes</a>
@@ -151,8 +170,125 @@
 		</form>
 	</div>
 </div>
+
+<div class="catalog-quick-modal" id="catalog-quick-add-modal" hidden>
+	<div class="catalog-quick-modal-dialog" role="dialog" aria-modal="true"
+		aria-labelledby="catalog-quick-add-title">
+		<div class="catalog-quick-modal-header">
+			<h2 id="catalog-quick-add-title"></h2>
+			<button type="button" class="catalog-quick-modal-close" data-catalog-modal-close
+				aria-label="Cerrar">&times;</button>
+		</div>
+		<form id="catalog-quick-add-form">
+			<div class="catalog-quick-modal-body">
+				<label for="catalog-quick-add-name" id="catalog-quick-add-label"></label>
+				<input type="text" id="catalog-quick-add-name" name="nombre" maxlength="100" required>
+				<p class="catalog-quick-modal-error" id="catalog-quick-add-error" role="alert" hidden></p>
+			</div>
+			<div class="catalog-quick-modal-footer">
+				<button type="button" class="btn btn-secondary" data-catalog-modal-close>Cancelar</button>
+				<button type="submit" class="btn btn-primary" id="catalog-quick-add-submit">Crear y Seleccionar</button>
+			</div>
+		</form>
+	</div>
+</div>
 {% load static %}
 <script src="{% static 'js/panel.js' %}"></script>
+<script>
+	(function () {
+		const modal = document.getElementById('catalog-quick-add-modal');
+		const form = document.getElementById('catalog-quick-add-form');
+		const nameInput = document.getElementById('catalog-quick-add-name');
+		const title = document.getElementById('catalog-quick-add-title');
+		const label = document.getElementById('catalog-quick-add-label');
+		const error = document.getElementById('catalog-quick-add-error');
+		const submitButton = document.getElementById('catalog-quick-add-submit');
+		const csrfToken = document.querySelector('[name=csrfmiddlewaretoken]').value;
+		let activeTrigger = null;
+		let targetSelect = null;
+
+		function closeModal() {
+			modal.hidden = true;
+			form.reset();
+			error.hidden = true;
+			error.textContent = '';
+			if (activeTrigger) activeTrigger.focus();
+			activeTrigger = null;
+			targetSelect = null;
+		}
+
+		document.querySelectorAll('[data-catalog-quick-add]').forEach(function (trigger) {
+			trigger.addEventListener('click', function () {
+				activeTrigger = trigger;
+				targetSelect = document.getElementById(trigger.dataset.targetSelect);
+				title.textContent = trigger.dataset.title;
+				label.textContent = trigger.dataset.label;
+				nameInput.placeholder = trigger.dataset.placeholder;
+				form.dataset.endpoint = trigger.dataset.endpoint;
+				error.hidden = true;
+				modal.hidden = false;
+				nameInput.focus();
+			});
+		});
+
+		modal.querySelectorAll('[data-catalog-modal-close]').forEach(function (button) {
+			button.addEventListener('click', closeModal);
+		});
+
+		modal.addEventListener('click', function (event) {
+			if (event.target === modal) closeModal();
+		});
+
+		document.addEventListener('keydown', function (event) {
+			if (event.key === 'Escape' && !modal.hidden) closeModal();
+		});
+
+		form.addEventListener('submit', async function (event) {
+			event.preventDefault();
+			error.hidden = true;
+			submitButton.disabled = true;
+
+			try {
+				const response = await fetch(form.dataset.endpoint, {
+					method: 'POST',
+					headers: { 'X-CSRFToken': csrfToken },
+					body: new FormData(form),
+				});
+				const result = await response.json();
+
+				if (!response.ok || !result.success) {
+					error.textContent = result.error || 'No se pudo agregar la opción.';
+					error.hidden = false;
+					return;
+				}
+
+				const optionValue = result.value !== undefined ? result.value : result.id;
+				if (!targetSelect || optionValue === undefined || optionValue === null) {
+					error.textContent = 'La respuesta del servidor no incluyó la opción creada.';
+					error.hidden = false;
+					return;
+				}
+
+				let option = Array.from(targetSelect.options).find(function (item) {
+					return item.value === String(optionValue);
+				});
+				if (!option) {
+					option = new Option(result.nombre, String(optionValue), true, true);
+					targetSelect.add(option);
+				}
+				targetSelect.value = String(optionValue);
+				targetSelect.dispatchEvent(new Event('change', { bubbles: true }));
+				closeModal();
+			} catch (requestError) {
+				console.error(requestError);
+				error.textContent = 'No se pudo conectar para agregar la opción.';
+				error.hidden = false;
+			} finally {
+				submitButton.disabled = false;
+			}
+		});
+	})();
+</script>
 {% if producto %}
 <script src="{% static 'js/producto_form_variantes.js' %}?v=1"></script>
 {% endif %}
