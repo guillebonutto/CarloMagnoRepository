@@ -1,0 +1,2 @@
+PRODUCT_LIST_FILTERS_CACHE_KEY = 'productos:product-list-filters:v1'
+PRODUCT_LIST_FILTERS_CACHE_TIMEOUT = 30

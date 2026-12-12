@@ -156,13 +156,40 @@ class PanelProductEditTests(TestCase):
             response,
             'aria-label="Expandir detalle y stock de Producto de prueba"',
         )
-        self.assertContains(response, 'Código')
-        self.assertContains(response, 'Descripción original')
-        self.assertContains(response, 'Azul prueba')
-        self.assertContains(response, 'Mediano prueba')
-        self.assertContains(response, 'Semichupín (Slim Fit)')
-        self.assertContains(response, 'Total por color')
-        self.assertContains(response, 'producto-detalle-{}'.format(self.product.pk))
+        self.assertContains(response, 'data-product-details-content')
+        self.assertNotContains(response, 'Azul prueba')
+
+        detail_response = self.client.get(
+            reverse('detalle_producto', args=[self.product.pk]),
+            HTTP_X_REQUESTED_WITH='XMLHttpRequest',
+        )
+        self.assertEqual(detail_response.status_code, 200)
+        self.assertContains(detail_response, 'Código')
+        self.assertContains(detail_response, 'Descripción original')
+        self.assertContains(detail_response, 'Azul prueba')
+        self.assertContains(detail_response, 'Mediano prueba')
+        self.assertContains(detail_response, 'Semichupín (Slim Fit)')
+        self.assertContains(detail_response, 'Total por color')
+
+    def test_product_list_paginates_and_preserves_active_filters(self):
+        for index in range(26):
+            Producto.objects.create(
+                codigo='PAGING-{}'.format(index),
+                nombre='Paginado {:02d}'.format(index),
+                descripcion='Producto de paginación',
+                precio='100.00',
+            )
+
+        response = self.client.get(
+            reverse('admin_productos'),
+            {'codigo': 'PAGING', 'page': '2'},
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, 'Página 2 de 2')
+        self.assertContains(response, 'PAGING-25')
+        self.assertNotContains(response, 'PAGING-00')
+        self.assertContains(response, '?page=1&amp;codigo=PAGING')
 
     def test_category_filter_shows_matching_products_expanded(self):
         category = Categoria.objects.create(nombre='Categoría de prueba')
@@ -204,6 +231,46 @@ class PanelProductEditTests(TestCase):
         self.assertContains(edit_response, 'Pinzado (Pleated)')
         self.assertContains(edit_response, 'Corte Chino')
         self.assertContains(edit_response, 'Slim / Entallado')
+
+    def test_edit_product_color_choices_are_named_and_clickable(self):
+        Color.objects.create(nombre='Azul para elegir', hex_code='#0000FF')
+
+        response = self.client.get(
+            reverse('editar_producto', args=[self.product.pk]),
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, 'class="color-option"')
+        self.assertContains(response, 'class="color-option-name">Azul para elegir</span>')
+        self.assertContains(response, 'name="colores"')
+
+    def test_edit_page_places_stock_inputs_with_size_and_color_choices(self):
+        color = Color.objects.create(nombre='Negro stock', hex_code='#000000')
+        talle = Talle.objects.create(nombre='Mediano', abbreviation='M')
+        ProductoStock.objects.create(
+            producto=self.product,
+            color=color,
+            talle=talle,
+            stock=4,
+        )
+
+        response = self.client.get(
+            reverse('editar_producto', args=[self.product.pk]),
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, 'Guardar variantes y stock')
+        self.assertRegex(
+            response.content.decode(),
+            r'<input[^>]*name="stock_{}_{}"[^>]*value="4"'.format(
+                talle.pk,
+                color.pk,
+            ),
+        )
+        self.assertLess(
+            response.content.index(b'class="stock-matrix-wrap"'),
+            response.content.index(b'Imagen del Producto'),
+        )
 
     def test_chino_category_migration_preserves_fabric_types(self):
         pants = Categoria.objects.filter(
@@ -327,6 +394,53 @@ class PanelProductEditTests(TestCase):
         self.assertFalse(Categoria.objects.filter(pk=ambo.pk).exists())
         self.assertFalse(Categoria.objects.filter(pk=saco_sport.pk).exists())
 
+    def test_polera_poleron_migration_separates_categories_and_fabrics(self):
+        sweaters = Categoria.objects.filter(
+            nombre__in=['Sweaters', 'Sweaters / Tejidos'],
+            parent__isnull=True,
+        ).order_by('pk').first()
+        if sweaters is None:
+            sweaters = Categoria.objects.create(nombre='Sweaters')
+        old_cotton = Categoria.objects.create(
+            nombre='Polera Algodón',
+            parent=sweaters,
+        )
+        old_wool = Categoria.objects.create(nombre='Polera Lana', parent=sweaters)
+        cotton_product = Producto.objects.create(
+            codigo='TEST-POLERA-COTTON',
+            nombre='Media Polera Algodón',
+            descripcion='Prenda de prueba',
+            precio='100.00',
+            categoria=old_cotton,
+        )
+        wool_poleron = Producto.objects.create(
+            codigo='TEST-POLERON-WOOL',
+            nombre='Polerón pura lana',
+            descripcion='Prenda de prueba',
+            precio='100.00',
+            categoria=old_wool,
+        )
+
+        migration = import_module('productos.migrations.0039_polera_poleron_categories')
+        migration.reorganize_polera_poleron(
+            django_apps,
+            SimpleNamespace(connection=connections['default']),
+        )
+
+        sweaters.refresh_from_db()
+        cotton_product.refresh_from_db()
+        wool_poleron.refresh_from_db()
+        polera = Categoria.objects.get(nombre='Polera', parent=sweaters)
+        buzos = Categoria.objects.get(nombre='Buzos', parent__isnull=True)
+        poleron = Categoria.objects.get(nombre='Polerón', parent=buzos)
+        self.assertEqual(sweaters.nombre, 'Sweaters / Tejidos')
+        self.assertEqual(cotton_product.categoria, polera)
+        self.assertEqual(cotton_product.tipo.nombre, 'Algodón')
+        self.assertEqual(wool_poleron.categoria, poleron)
+        self.assertEqual(wool_poleron.tipo.nombre, 'Lana')
+        self.assertFalse(Categoria.objects.filter(pk=old_cotton.pk).exists())
+        self.assertFalse(Categoria.objects.filter(pk=old_wool.pk).exists())
+
     def test_edit_form_preserves_barcode_and_saves_brand(self):
         response = self.client.get(
             reverse('editar_producto', args=[self.product.pk]),
@@ -348,7 +462,10 @@ class PanelProductEditTests(TestCase):
             },
         )
 
-        self.assertRedirects(response, reverse('admin_productos'))
+        self.assertRedirects(
+            response,
+            reverse('editar_producto', args=[self.product.pk]),
+        )
         self.product.refresh_from_db()
         self.assertEqual(self.product.codigo, 'TEST-PANEL-001')
         self.assertEqual(self.product.marca, self.updated_brand)
@@ -400,7 +517,10 @@ class PanelProductEditTests(TestCase):
             },
         )
 
-        self.assertRedirects(response, reverse('admin_productos'))
+        self.assertRedirects(
+            response,
+            reverse('editar_producto', args=[product.pk]),
+        )
         product.refresh_from_db()
         self.assertEqual(product.estilo, second_style)
         self.assertEqual(product.tipo, second_type)
@@ -501,6 +621,12 @@ class PanelProductEditTests(TestCase):
             nombre='Grande',
             abbreviation='L',
         )
+        ProductoStock.objects.create(
+            producto=self.product,
+            color=first_color,
+            talle=size,
+            stock=2,
+        )
         response = self.client.post(
             reverse('editar_producto', args=[self.product.pk]),
             {
@@ -512,11 +638,18 @@ class PanelProductEditTests(TestCase):
                 'marca': str(self.original_brand.pk),
                 'talles': [str(size.pk), str(second_size.pk)],
                 'colores': [str(first_color.pk), str(second_color.pk)],
+                'stock_{}_{}'.format(size.pk, first_color.pk): '7',
+                'stock_{}_{}'.format(size.pk, second_color.pk): '3',
+                'stock_{}_{}'.format(second_size.pk, first_color.pk): '4',
+                'stock_{}_{}'.format(second_size.pk, second_color.pk): '5',
                 'esta_activo': 'on',
             },
         )
 
-        self.assertRedirects(response, reverse('admin_productos'))
+        self.assertRedirects(
+            response,
+            reverse('editar_producto', args=[self.product.pk]),
+        )
         variants = ProductoStock.objects.filter(producto=self.product)
         self.assertEqual(variants.count(), 4)
         self.assertSetEqual(
@@ -527,7 +660,20 @@ class PanelProductEditTests(TestCase):
             set(variants.values_list('talle_id', flat=True)),
             {size.pk, second_size.pk},
         )
-        self.assertSetEqual(set(variants.values_list('stock', flat=True)), {0})
+        self.assertEqual(
+            variants.get(color=first_color, talle=size).stock,
+            7,
+        )
+        self.assertEqual(
+            set(variants.values_list('stock', flat=True)),
+            {3, 4, 5, 7},
+        )
+
+        edit_response = self.client.get(
+            reverse('editar_producto', args=[self.product.pk]),
+        )
+        self.assertContains(edit_response, 'name="stock_{}_{}"'.format(size.pk, second_color.pk))
+        self.assertContains(edit_response, 'name="stock_{}_{}"'.format(second_size.pk, first_color.pk))
 
     def test_staff_can_receive_stock_from_custom_panel_and_keep_variant_selection(self):
         color = Color.objects.create(nombre='Verde', hex_code='#00FF00')

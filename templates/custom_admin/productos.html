@@ -327,6 +327,8 @@
 							src="{{ producto.imagen|imagen_url }}"
 							alt="{{ producto.nombre }}"
 							class="product-img"
+							loading="lazy"
+							decoding="async"
 						/>
 						{% else %}
 						<div class="product-img-placeholder">📦</div>
@@ -346,7 +348,10 @@
                             >
                                 <i class="fas fa-chevron-down" aria-hidden="true"></i>
                             </button>
-                            <strong>{{ producto.nombre }}</strong>
+                            <div>
+                                <strong>{{ producto.nombre }}</strong>
+                                {% if producto.codigo %}<small class="d-block text-muted">Código {{ producto.codigo }}</small>{% endif %}
+                            </div>
                         </div>
                     </td>
 					<td class="align-middle"><span class="badge bg-light text-dark">{{ producto.categoria|default:"—" }}</span></td>
@@ -391,30 +396,48 @@
                         </div>
 					</td>
 				</tr>
-                <tr id="producto-detalle-{{ producto.id }}"{% if not expand_product_details %} hidden{% endif %}>
+                <tr
+                    class="product-details-row"
+                    id="producto-detalle-{{ producto.id }}"
+                    data-details-url="{% url 'detalle_producto' producto.id %}"
+                    {% if not expand_product_details %}hidden{% endif %}
+                >
                     <td colspan="9" class="product-details-cell">
-                        <section class="product-details-panel" aria-label="Detalle de {{ producto.nombre }}">
-                            <div class="product-details-grid">
-                                <div class="product-detail-item"><span>Código</span><strong>{{ producto.codigo|default:"Sin código" }}</strong></div>
-                                <div class="product-detail-item"><span>Categoría / subcategoría</span><strong>{{ producto.categoria|default:"—" }}</strong></div>
-                                <div class="product-detail-item"><span>Marca</span><strong>{{ producto.marca.nombre|default:"—" }}</strong></div>
-                                <div class="product-detail-item"><span>Calce / fit</span><strong>{{ producto.get_calce_display|default:"—" }}</strong></div>
-                                <div class="product-detail-item"><span>Corte</span><strong>{{ producto.estilo.nombre|default:"—" }}</strong></div>
-                                <div class="product-detail-item"><span>Tipo de tela</span><strong>{{ producto.tipo.nombre|default:"—" }}</strong></div>
-                                <div class="product-detail-item"><span>Precio</span><strong>${{ producto.precio }}</strong></div>
-                                <div class="product-detail-item"><span>Estado</span><strong>{% if producto.esta_activo %}Activo{% else %}Inactivo{% endif %}</strong></div>
-                            </div>
-                            {% if producto.descripcion %}
-                            <p class="product-details-description"><strong>Descripción:</strong> {{ producto.descripcion }}</p>
-                            {% endif %}
-                            {% include 'custom_admin/includes/producto_stock_matrix.html' with rows=producto.stock_matrix.rows colores=producto.stock_matrix.colores totales_color=producto.stock_matrix.totales_color stock_total=producto.stock_matrix.stock_total variant_count=producto.stock_matrix.variant_count read_only=True render_styles=forloop.first %}
-                        </section>
+                        <div class="product-details-content" data-product-details-content>
+                            {% if expand_product_details %}<p>El detalle se cargará al acercarte a este producto.</p>{% endif %}
+                        </div>
                     </td>
                 </tr>
 				{% endfor %}
 			</tbody>
 		</table>
 	</div>
+    {% if page_obj.has_other_pages %}
+    <nav class="mt-3" aria-label="Paginación de productos">
+        <ul class="pagination justify-content-center">
+            {% if page_obj.has_previous %}
+            <li class="page-item">
+                <a class="page-link" href="?page={{ page_obj.previous_page_number }}{% if pagination_query %}&{{ pagination_query }}{% endif %}">Anterior</a>
+            </li>
+            {% else %}
+            <li class="page-item disabled"><span class="page-link">Anterior</span></li>
+            {% endif %}
+            <li class="page-item disabled">
+                <span class="page-link">
+                    Página {{ page_obj.number }} de {{ page_obj.paginator.num_pages }}
+                    · {{ page_obj.start_index }}–{{ page_obj.end_index }} de {{ page_obj.paginator.count }}
+                </span>
+            </li>
+            {% if page_obj.has_next %}
+            <li class="page-item">
+                <a class="page-link" href="?page={{ page_obj.next_page_number }}{% if pagination_query %}&{{ pagination_query }}{% endif %}">Siguiente</a>
+            </li>
+            {% else %}
+            <li class="page-item disabled"><span class="page-link">Siguiente</span></li>
+            {% endif %}
+        </ul>
+    </nav>
+    {% endif %}
 	{% else %}
 	<div class="empty-state text-center py-5">
         <i class="fas fa-box-open fa-3x text-muted mb-3"></i>
@@ -467,6 +490,55 @@ document.addEventListener('DOMContentLoaded', function() {
         });
     });
 
+    function loadProductDetails(details) {
+        const content = details.querySelector('[data-product-details-content]');
+        if (!content || content.dataset.loaded === 'true' || content.dataset.loading === 'true') {
+            return;
+        }
+
+        content.dataset.loading = 'true';
+        content.setAttribute('aria-busy', 'true');
+        content.textContent = 'Cargando detalle y stock...';
+
+        fetch(details.dataset.detailsUrl, {
+            headers: {'X-Requested-With': 'XMLHttpRequest'}
+        })
+            .then(response => {
+                if (!response.ok || response.redirected) {
+                    throw new Error(`No se pudo cargar el detalle (${response.status}).`);
+                }
+                return response.text();
+            })
+            .then(html => {
+                const fragment = document.createElement('template');
+                fragment.innerHTML = html;
+                const panel = fragment.content.querySelector('.product-details-panel');
+                if (!panel) {
+                    throw new Error('La respuesta no contiene el detalle del producto.');
+                }
+
+                const styles = fragment.content.querySelector('style[data-stock-matrix-styles]');
+                if (styles) {
+                    if (document.head.querySelector('style[data-stock-matrix-styles]')) {
+                        styles.remove();
+                    } else {
+                        document.head.appendChild(styles);
+                    }
+                }
+
+                content.replaceChildren(fragment.content);
+                content.dataset.loaded = 'true';
+            })
+            .catch(error => {
+                console.error('Error al cargar detalle del producto:', error);
+                content.textContent = 'No se pudo cargar el detalle. Contraé y expandí para reintentar.';
+            })
+            .finally(() => {
+                content.dataset.loading = 'false';
+                content.removeAttribute('aria-busy');
+            });
+    }
+
     document.querySelectorAll('[data-product-details-toggle]').forEach(button => {
         button.addEventListener('click', function() {
             const controlsId = this.getAttribute('aria-controls');
@@ -481,8 +553,26 @@ document.addEventListener('DOMContentLoaded', function() {
                 );
             });
             details.hidden = !expanded;
+            if (expanded) {
+                loadProductDetails(details);
+            }
         });
     });
+
+    const expandedDetails = document.querySelectorAll('.product-details-row:not([hidden])');
+    if ('IntersectionObserver' in window) {
+        const detailObserver = new IntersectionObserver((entries, observer) => {
+            entries.forEach(entry => {
+                if (entry.isIntersecting) {
+                    loadProductDetails(entry.target);
+                    observer.unobserve(entry.target);
+                }
+            });
+        }, {rootMargin: '200px'});
+        expandedDetails.forEach(details => detailObserver.observe(details));
+    } else {
+        expandedDetails.forEach(loadProductDetails);
+    }
 });
 </script>
 {% endblock %}

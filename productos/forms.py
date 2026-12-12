@@ -1,6 +1,6 @@
 from django import forms
 from django.db.models import Q
-from django.utils.safestring import mark_safe
+from django.utils.html import format_html
 from productos.models import Color, Estilo, Marca, Producto, Talle, Tipo
 
 class ProductoForm(forms.ModelForm):
@@ -35,12 +35,18 @@ class ProductoForm(forms.ModelForm):
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
-        self.fields['colores'].label_from_instance = lambda obj: obj.hex_code
+        self.fields['colores'].label_from_instance = lambda obj: format_html(
+            '<span class="color-swatch" style="background-color: {};" aria-hidden="true"></span>'
+            '<span class="color-option-name">{}</span>',
+            obj.hex_code or '#000000',
+            obj.nombre,
+        )
         self.fields['colores'].queryset = Color.objects.order_by('order', 'nombre')
         self.fields['talles'].queryset = Talle.objects.order_by('order', 'nombre')
         self.fields['categoria'].label = 'Categoría / subcategoría'
         self.fields['categoria'].help_text = (
-            'Elegí la pieza, por ejemplo: Sastrería > Pantalones.'
+            'Elegí la prenda, por ejemplo: Sastrería > Pantalones, '
+            'Sweaters / Tejidos > Polera o Buzos > Polerón.'
         )
         self.fields['calce'].help_text = (
             'Recto: cae derecho. Semichupín: ajustado sin apretar. '

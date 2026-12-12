@@ -549,7 +549,13 @@
                     <div class="product-card">
                         <a href="{% url 'producto_detail' producto.id %}" class="product-image-wrapper">
                             {% if producto.imagen.name %}
-                            <img src="{{ producto.imagen|imagen_url }}" alt="{{ producto.nombre }}">
+                            <img
+                                src="{{ producto.imagen|imagen_url }}"
+                                alt="{{ producto.nombre }}"
+                                loading="{% if forloop.counter <= 4 %}eager{% else %}lazy{% endif %}"
+                                decoding="async"
+                                {% if forloop.first %}fetchpriority="high"{% endif %}
+                            >
                             {% else %}
                             <div class="d-flex align-items-center justify-content-center h-100 bg-light text-muted">
                                 <i class="fas fa-box fa-3x"></i>

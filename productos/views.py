@@ -1,6 +1,15 @@
-from django.shortcuts import render, get_object_or_404
-from .models import Producto, Categoria, Color, Talle, Marca
 import colorsys
+
+from django.conf import settings
+from django.core.cache import cache
+from django.shortcuts import render, get_object_or_404
+from .models import Producto, ProductoStock, Categoria, Color, Talle, Marca
+from .cache_keys import (
+    PRODUCT_LIST_FILTERS_CACHE_KEY,
+    PRODUCT_LIST_FILTERS_CACHE_TIMEOUT,
+)
+
+
 def sort_color_rainbow(color):
     """
     Orden lógico premium para filtros de color en indumentaria masculina.
@@ -47,6 +56,36 @@ def sort_color_rainbow(color):
         return (6, 0, 0)
 
 
+def _product_list_filter_options():
+    options = cache.get(PRODUCT_LIST_FILTERS_CACHE_KEY) if settings.DEBUG else None
+    if options is not None:
+        return options
+
+    from django.db.models import Max, Min
+
+    price_range = Producto.objects.filter(esta_activo=True).aggregate(
+        minimo=Min('precio'),
+        maximo=Max('precio'),
+    )
+    options = {
+        'categorias': list(Categoria.objects.all()),
+        'colores': list(Color.objects.filter(esta_activo=True)),
+        'talles': list(Talle.objects.filter(esta_activo=True)),
+        'marcas': list(Marca.objects.all()),
+        'precio_min_db': int(price_range['minimo'] or 0),
+        'precio_max_db': int(price_range['maximo'] or 0),
+    }
+    options['colores'].sort(key=sort_color_rainbow)
+
+    if settings.DEBUG:
+        cache.set(
+            PRODUCT_LIST_FILTERS_CACHE_KEY,
+            options,
+            timeout=PRODUCT_LIST_FILTERS_CACHE_TIMEOUT,
+        )
+    return options
+
+
 def home(request):
     # Traemos los productos más recientes y activos (Estilo Novedades de Shein)
     novedades = Producto.objects.filter(esta_activo=True).select_related('categoria', 'marca').order_by('-id')[:20]
@@ -58,6 +97,7 @@ def home(request):
     })
 
 def producto_list(request):
+    filter_options = _product_list_filter_options()
     categoria_ids = request.GET.getlist('categoria')
     color_id = request.GET.get('color')
     talle_id = request.GET.get('talle')
@@ -65,26 +105,32 @@ def producto_list(request):
     min_price = request.GET.get('min_price')
     max_price = request.GET.get('max_price')
     
-    categorias = Categoria.objects.all()
-    colores = list(Color.objects.filter(esta_activo=True))
-    colores.sort(key=sort_color_rainbow)
+    categorias = filter_options['categorias']
+    colores = filter_options['colores']
+    talles = filter_options['talles']
+    marcas = filter_options['marcas']
     
-    talles = Talle.objects.filter(esta_activo=True)
-    marcas = Marca.objects.all()
-    
-    productos = Producto.objects.filter(esta_activo=True).select_related('categoria', 'marca').prefetch_related('stock_items')
+    productos = Producto.objects.filter(esta_activo=True).select_related('categoria')
     
     # Filtrar por categorías (incluyendo subcategorías recursivamente)
     all_cat_ids = set()
     if categoria_ids:
         all_cat_ids = set([int(cid) for cid in categoria_ids if cid.isdigit()])
-        # Expandimos para incluir hijos (hasta 3 niveles de profundidad)
-        curr_ids = list(all_cat_ids)
+        category_children = {}
+        for categoria in categorias:
+            if categoria.parent_id is not None:
+                category_children.setdefault(categoria.parent_id, []).append(categoria.id)
+
+        curr_ids = all_cat_ids.copy()
         for _ in range(3):
-            next_ids = Categoria.objects.filter(parent_id__in=curr_ids).values_list('id', flat=True)
+            next_ids = {
+                child_id
+                for parent_id in curr_ids
+                for child_id in category_children.get(parent_id, ())
+            }
             if not next_ids: break
             all_cat_ids.update(next_ids)
-            curr_ids = list(next_ids)
+            curr_ids = next_ids
         
         productos = productos.filter(categoria_id__in=all_cat_ids)
     
@@ -106,14 +152,8 @@ def producto_list(request):
     if max_price:
         productos = productos.filter(precio__lte=max_price)
 
-    # Determinar rango de precios real para el slider
-    from django.db.models import Min, Max
-    precio_min_db = Producto.objects.filter(esta_activo=True).aggregate(Min('precio'))['precio__min'] or 0
-    precio_max_db = Producto.objects.filter(esta_activo=True).aggregate(Max('precio'))['precio__max'] or 0
-    
-    # Redondear para estética
-    precio_min_db = int(precio_min_db)
-    precio_max_db = int(precio_max_db)
+    precio_min_db = filter_options['precio_min_db']
+    precio_max_db = filter_options['precio_max_db']
     
     # Determinar qué colores y talles tienen stock disponible REAL (filtrado por el resto de los filtros)
     base_productos = Producto.objects.filter(esta_activo=True)
@@ -126,14 +166,12 @@ def producto_list(request):
     if max_price:
         base_productos = base_productos.filter(precio__lte=max_price)
     
-    colores_con_stock = Color.objects.filter(
-        productostock__stock__gt=0,
-        productostock__producto__in=base_productos,
-    ).values_list('id', flat=True).distinct()
-    talles_con_stock = Talle.objects.filter(
-        productostock__stock__gt=0,
-        productostock__producto__in=base_productos,
-    ).values_list('id', flat=True).distinct()
+    variantes_con_stock = ProductoStock.objects.filter(
+        stock__gt=0,
+        producto__in=base_productos,
+    ).order_by().values_list('color_id', 'talle_id').distinct()
+    colores_con_stock = {color_id for color_id, _ in variantes_con_stock}
+    talles_con_stock = {talle_id for _, talle_id in variantes_con_stock}
     
     # Mapeo Maestro UX/UI Premium - Estructura completa y visible
     MASTER_GROUPS = {

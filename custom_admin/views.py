@@ -6,13 +6,14 @@ from django.contrib.auth.decorators import login_required
 from django.contrib import messages
 from django.contrib.auth.forms import PasswordChangeForm
 from django.http import JsonResponse
+from django.core.paginator import Paginator
 from django.views.decorators.http import require_POST
 from django.forms import ModelForm
 from django import forms
 from productos.models import Producto, Categoria, Color, Estilo, Tipo, Marca, Talle, Cliente, Direccion, ProductoStock, Pedido, PedidoItem, Cupon, Carrito, CarritoItem, MetaMensual, RegistroVisita, Venta
 from productos.forms import ProductoForm, IngresoStockPorLectorForm
 from django.db import connection, router, transaction
-from django.db.models import F, Q, Sum, Count, Avg, Value, Prefetch
+from django.db.models import F, Q, Sum, Count, Avg, Value
 from django.db.models.functions import Coalesce, ExtractMonth
 from django.utils import timezone
 from datetime import timedelta
@@ -280,12 +281,7 @@ def productos(request):
     
     # Queryset base con stock total por producto (unificado con el producto)
     productos_qs = Producto.objects.select_related(
-        'categoria', 'marca', 'estilo', 'tipo'
-    ).prefetch_related(
-        Prefetch(
-            'stock_items',
-            queryset=ProductoStock.objects.select_related('color', 'talle'),
-        )
+        'categoria__parent', 'marca', 'estilo', 'tipo'
     ).annotate(
         stock_total=Coalesce(Sum('stock_items__stock'), Value(0))
     ).all()
@@ -328,15 +324,15 @@ def productos(request):
         
     productos_qs = productos_qs.order_by(db_field)
     
-    productos = list(productos_qs)
-    for producto in productos:
-        producto.stock_matrix = _stock_matrix_context(
-            producto,
-            stock_items=producto.stock_items.all(),
-        )
+    page_obj = Paginator(productos_qs, 25).get_page(request.GET.get('page'))
+    productos = list(page_obj.object_list)
+    pagination_params = request.GET.copy()
+    pagination_params.pop('page', None)
 
     context = {
         'productos': productos,
+        'page_obj': page_obj,
+        'pagination_query': pagination_params.urlencode(),
         'categorias': Categoria.objects.all().order_by('parent__nombre', 'nombre'),
         'marcas': Marca.objects.all(),
         'current_sort': sort_by,
@@ -355,7 +351,13 @@ def productos(request):
     
     return render(request, 'custom_admin/productos.html', context)
 
-def _stock_matrix_context(producto, post_data=None, stock_items=None):
+def _stock_matrix_context(
+    producto,
+    post_data=None,
+    stock_items=None,
+    selected_colores=None,
+    selected_talles=None,
+):
     """Matriz de stock (talle x color) de un producto, lista para el template.
 
     Si se pasa ``post_data`` se usan los valores enviados en el formulario, para
@@ -373,6 +375,11 @@ def _stock_matrix_context(producto, post_data=None, stock_items=None):
         colores[item.color_id] = item.color
         talles[item.talle_id] = item.talle
         cantidades[(item.talle_id, item.color_id)] = item.stock
+
+    for color in selected_colores or ():
+        colores[color.pk] = color
+    for talle in selected_talles or ():
+        talles[talle.pk] = talle
 
     colores_list = sorted(colores.values(), key=lambda color: (color.order, color.nombre))
     talles_list = sorted(talles.values(), key=lambda talle: (talle.order, talle.nombre))
@@ -470,21 +477,30 @@ def editar_producto(request, pk):
         return redirect('inicio')
 
     producto = get_object_or_404(Producto, pk=pk)
-    stock_context = _stock_matrix_context(
-        producto, request.POST if request.method == 'POST' else None
-    )
-
     if request.method == 'POST':
         form = ProductoForm(request.POST, request.FILES, instance=producto)
         if form.is_valid():
-            form.save()
+            producto = form.save()
+            stock_context = _stock_matrix_context(
+                producto,
+                post_data=request.POST,
+                selected_colores=form.cleaned_data['colores'],
+                selected_talles=form.cleaned_data['talles'],
+            )
             _guardar_stock_desde_post(request, producto, stock_context)
             messages.success(request, '✅ Producto y stock actualizados exitosamente')
-            return redirect('admin_productos')
+            return redirect('editar_producto', pk=producto.pk)
         else:
             messages.error(request, '❌ Error al actualizar el producto. Por favor revisa los datos ingresados.')
+            stock_context = _stock_matrix_context(
+                producto,
+                post_data=request.POST,
+                selected_colores=form.cleaned_data.get('colores', ()),
+                selected_talles=form.cleaned_data.get('talles', ()),
+            )
     else:
         form = ProductoForm(instance=producto)
+        stock_context = _stock_matrix_context(producto)
 
     context = {
         'form': form,
@@ -502,7 +518,9 @@ def detalle_producto(request, pk):
         return redirect('home')
 
     producto = get_object_or_404(
-        Producto.objects.select_related('categoria', 'marca', 'estilo', 'tipo'),
+        Producto.objects.select_related(
+            'categoria__parent', 'marca', 'estilo', 'tipo'
+        ),
         pk=pk
     )
 
@@ -514,6 +532,12 @@ def detalle_producto(request, pk):
 
     context = {'producto': producto}
     context.update(_stock_matrix_context(producto))
+    if request.headers.get('x-requested-with') == 'XMLHttpRequest':
+        return render(
+            request,
+            'custom_admin/includes/producto_details_panel.html',
+            context,
+        )
     return render(request, 'custom_admin/producto_detalle.html', context)
 
 

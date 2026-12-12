@@ -1,8 +1,10 @@
-from django.test import TestCase
+from django.test import TestCase, override_settings
 from django.contrib.auth import get_user_model
+from django.core.cache import cache
 from django.core.management import call_command, CommandError
 from django.urls import reverse
 
+from .cache_keys import PRODUCT_LIST_FILTERS_CACHE_KEY
 from .models import Categoria, Color, Producto, ProductoStock, Talle
 
 
@@ -362,3 +364,124 @@ class IngresoStockPorLectorTests(TestCase):
             response,
             f'/admin/productos/productostock/{stock.pk}/change/',
         )
+
+
+class ProductListFacetTests(TestCase):
+    def test_price_range_and_available_variants_include_only_active_stock(self):
+        cache.delete(PRODUCT_LIST_FILTERS_CACHE_KEY)
+        black = Color.objects.create(nombre='Negro')
+        white = Color.objects.create(nombre='Blanco')
+        unavailable = Color.objects.create(nombre='Azul')
+        medium = Talle.objects.create(nombre='Mediano', abbreviation='M')
+        large = Talle.objects.create(nombre='Grande', abbreviation='L')
+        small = Talle.objects.create(nombre='Chico', abbreviation='S')
+
+        affordable = Producto.objects.create(
+            nombre='Producto económico',
+            descripcion='Prueba',
+            precio=100,
+        )
+        premium = Producto.objects.create(
+            nombre='Producto premium',
+            descripcion='Prueba',
+            precio=300,
+        )
+        out_of_stock = Producto.objects.create(
+            nombre='Producto sin stock',
+            descripcion='Prueba',
+            precio=50,
+            esta_activo=False,
+        )
+        ProductoStock.objects.create(
+            producto=affordable,
+            color=black,
+            talle=medium,
+            stock=2,
+        )
+        ProductoStock.objects.create(
+            producto=premium,
+            color=white,
+            talle=large,
+            stock=1,
+        )
+        ProductoStock.objects.create(
+            producto=out_of_stock,
+            color=unavailable,
+            talle=small,
+            stock=0,
+        )
+
+        response = self.client.get(reverse('productos'))
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.context['precio_min_db'], 100)
+        self.assertEqual(response.context['precio_max_db'], 300)
+        self.assertCountEqual(
+            response.context['colores_con_stock'],
+            [black.pk, white.pk],
+        )
+        self.assertCountEqual(
+            response.context['talles_con_stock'],
+            [medium.pk, large.pk],
+        )
+
+    def test_category_filter_includes_nested_subcategories(self):
+        cache.delete(PRODUCT_LIST_FILTERS_CACHE_KEY)
+        parent = Categoria.objects.create(nombre='Pantalones')
+        child = Categoria.objects.create(nombre='Chino', parent=parent)
+        grandchild = Categoria.objects.create(nombre='Slim', parent=child)
+        producto = Producto.objects.create(
+            nombre='Chino slim',
+            descripcion='Prueba',
+            precio=100,
+            categoria=grandchild,
+        )
+
+        response = self.client.get(
+            reverse('productos'),
+            {'categoria': parent.pk},
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, producto.nombre)
+
+
+class ProductListImageLoadingTests(TestCase):
+    def test_only_initial_product_images_load_eagerly(self):
+        cache.delete(PRODUCT_LIST_FILTERS_CACHE_KEY)
+        for index in range(5):
+            Producto.objects.create(
+                nombre=f'Producto {index}',
+                descripcion='Prueba',
+                precio=100,
+                imagen=f'productos/test-{index}.jpg',
+            )
+
+        response = self.client.get(reverse('productos'))
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.content.count(b'loading="eager"'), 4)
+        self.assertEqual(response.content.count(b'loading="lazy"'), 1)
+        self.assertEqual(response.content.count(b'fetchpriority="high"'), 1)
+
+
+@override_settings(DEBUG=True)
+class ProductListFilterCacheTests(TestCase):
+    def setUp(self):
+        cache.delete(PRODUCT_LIST_FILTERS_CACHE_KEY)
+
+    def tearDown(self):
+        cache.delete(PRODUCT_LIST_FILTERS_CACHE_KEY)
+
+    def test_filter_option_cache_is_invalidated_after_catalog_save(self):
+        url = reverse('productos')
+        first_response = self.client.get(url)
+        self.assertEqual(first_response.status_code, 200)
+
+        with self.captureOnCommitCallbacks(execute=True):
+            new_color = Color.objects.create(nombre='Nuevo color')
+
+        refreshed_response = self.client.get(url)
+
+        self.assertEqual(refreshed_response.status_code, 200)
+        self.assertIn(new_color, refreshed_response.context['colores'])

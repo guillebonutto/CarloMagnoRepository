@@ -12,14 +12,13 @@
 		</div>
 	</div>
 
-	{% if rows %}
-	<div class="stock-matrix-scroll">
+	<div class="stock-matrix-scroll" data-stock-matrix-scroll{% if not rows %} hidden{% endif %}>
 		<table class="stock-matrix-table">
 			<thead>
 				<tr>
 					<th class="size-col">Talle</th>
 					{% for color in colores %}
-					<th class="color-col" title="{{ color.nombre }}">
+					<th class="color-col" title="{{ color.nombre }}" data-color-id="{{ color.id }}">
 						<span class="color-dot" style="background-color: {{ color.hex_code|default:'#000000' }}"></span>
 						<span class="color-name">{{ color.nombre }}</span>
 					</th>
@@ -31,7 +30,7 @@
 				{% for row in rows %}
 				<tr>
 					<th class="size-col">
-						<span class="size-abbr">{{ row.talle.abbreviation|default:row.talle.nombre }}</span>
+						<span class="size-abbr" data-talle-id="{{ row.talle.id }}">{{ row.talle.abbreviation|default:row.talle.nombre }}</span>
 						<span class="size-name">{{ row.talle.nombre }}</span>
 					</th>
 					{% for celda in row.celdas %}
@@ -71,17 +70,15 @@
 			</tfoot>
 		</table>
 	</div>
-	{% else %}
-	<div class="stock-matrix-empty">
+	<div class="stock-matrix-empty" data-stock-matrix-empty{% if rows %} hidden{% endif %}>
 		<i class="fas fa-box-open"></i>
-		<p>Todavía no hay variantes de stock en este producto.</p>
-		<small>Guardá el producto con colores y talles para poder cargar las cantidades de cada combinación.</small>
+		<p>{% if read_only %}Todavía no hay variantes de stock en este producto.{% else %}Seleccioná al menos un talle y un color para ver la matriz.{% endif %}</p>
+		<small>{% if read_only %}Guardá el producto con colores y talles para poder cargar las cantidades de cada combinación.{% else %}Las combinaciones seleccionadas aparecen acá; podés editar cada cantidad antes de guardar.{% endif %}</small>
 	</div>
-	{% endif %}
 </div>
 
 {% if not read_only or render_styles %}
-<style>
+<style data-stock-matrix-styles>
 	.stock-matrix-wrap {
 		background: #fff;
 		border: 1px solid #e2e8f0;

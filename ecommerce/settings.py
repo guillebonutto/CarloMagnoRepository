@@ -83,10 +83,18 @@ try:
     DATABASES = {
         'default': dj_database_url.config(
             default=f"sqlite:///{BASE_DIR / 'db.sqlite3'}",
-            conn_max_age=600,
+            # runserver uses a new thread per request; this pool shares one
+            # PostgreSQL connection while capping Supabase usage per process.
+            conn_max_age=0 if DEBUG else 600,
             ssl_require=not DEBUG if is_postgres else False,
         )
     }
+    if DEBUG and is_postgres:
+        DATABASES['default'].setdefault('OPTIONS', {})['pool'] = {
+            'min_size': 0,
+            'max_size': 1,
+            'max_idle': 30,
+        }
 except ImportError as exc:
     if os.environ.get('DATABASE_URL'):
         raise ImproperlyConfigured(

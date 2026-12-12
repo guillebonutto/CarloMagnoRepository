@@ -2,7 +2,7 @@
 {% load static %}
 {% block title %}{{title}}{% endblock %}
 {%block extra_css %}
-<link rel="stylesheet" href="{% static 'css/productos_admin.css' %}" />
+<link rel="stylesheet" href="{% static 'css/productos_admin.css' %}?v=2" />
 {% endblock %}
 
 {% block content %}
@@ -101,17 +101,32 @@
 					{% endfor %}
 				</div>
 				{{ form.talles.errors }}
+				<small>Seleccioná los talles que correspondan. Los nuevos se agregan al guardar.</small>
+				<a href="{% url 'talles' %}" class="manage-styles-link">Administrar talles</a>
 			</div>
 
 			<div class="form-group colores-container">
 				<label for="{{ form.colores.id_for_label }}">Colores Disponibles</label>
 				<div class="color-options">
 					{% for checkbox in form.colores %}
+					<label class="color-option">
 						{{ checkbox.tag }}
-						<span class="color-box" data-color-hex="{{ checkbox.choice_label|safe }}"></span>
+						<span class="color-option-content">{{ checkbox.choice_label }}</span>
+					</label>
 					{% endfor %}
 				</div>
+				{{ form.colores.errors }}
+				<small>Seleccioná los colores que correspondan. Al guardar, se agregan las combinaciones nuevas con stock 0 y vas a poder cargarlas en la matriz.</small>
+				<a href="{% url 'colores' %}" class="manage-styles-link">Administrar colores</a>
 			</div>
+
+			{% if producto %}
+			<div class="variant-stock-editor">
+				<p>Seleccioná talles y colores, y guardá para agregarlos. Después podés editar el stock de cada combinación en la matriz.</p>
+				<button type="submit" class="btn btn-primary">Guardar variantes y stock</button>
+			</div>
+			{% include 'custom_admin/includes/producto_stock_matrix.html' %}
+			{% endif %}
 
 			<div class="form-group">
 				<label for="{{ form.imagen.id_for_label }}">Imagen del Producto</label>
@@ -129,10 +144,6 @@
                 {{ form.esta_activo.errors }}
             </div>
 
-			{% if producto %}
-			{% include 'custom_admin/includes/producto_stock_matrix.html' %}
-			{% endif %}
-
 			<div class="form-actions">
 				<button type="submit" class="btn btn-primary">{{ button_text }}</button>
 				<a href="{% url 'admin_productos' %}" class="btn btn-secondary">Cancelar</a>
@@ -141,11 +152,8 @@
 	</div>
 </div>
 {% load static %}
-<script>
-    // Aplicar colores desde data-attributes para evitar errores de parser CSS en el template
-    document.querySelectorAll('[data-color-hex]').forEach(el => {
-        el.style.backgroundColor = el.dataset.colorHex;
-    });
-</script>
 <script src="{% static 'js/panel.js' %}"></script>
+{% if producto %}
+<script src="{% static 'js/producto_form_variantes.js' %}?v=1"></script>
+{% endif %}
 {% endblock %}

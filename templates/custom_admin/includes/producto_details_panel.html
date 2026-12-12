@@ -1,0 +1,23 @@
+<section class="product-details-panel" aria-label="Detalle de {{ producto.nombre }}">
+    <div class="product-details-grid">
+        <div class="product-detail-item"><span>Código</span><strong>{{ producto.codigo|default:"Sin código" }}</strong></div>
+        <div class="product-detail-item">
+            <span>Categoría / subcategoría</span>
+            <strong>
+                {% if producto.categoria %}
+                    {% if producto.categoria.parent %}{{ producto.categoria.parent.nombre }} &gt; {% endif %}{{ producto.categoria.nombre }}
+                {% else %}—{% endif %}
+            </strong>
+        </div>
+        <div class="product-detail-item"><span>Marca</span><strong>{{ producto.marca.nombre|default:"—" }}</strong></div>
+        <div class="product-detail-item"><span>Calce / fit</span><strong>{{ producto.get_calce_display|default:"—" }}</strong></div>
+        <div class="product-detail-item"><span>Corte</span><strong>{{ producto.estilo.nombre|default:"—" }}</strong></div>
+        <div class="product-detail-item"><span>Tipo de tela</span><strong>{{ producto.tipo.nombre|default:"—" }}</strong></div>
+        <div class="product-detail-item"><span>Precio</span><strong>${{ producto.precio }}</strong></div>
+        <div class="product-detail-item"><span>Estado</span><strong>{% if producto.esta_activo %}Activo{% else %}Inactivo{% endif %}</strong></div>
+    </div>
+    {% if producto.descripcion %}
+    <p class="product-details-description"><strong>Descripción:</strong> {{ producto.descripcion }}</p>
+    {% endif %}
+    {% include 'custom_admin/includes/producto_stock_matrix.html' with rows=rows colores=colores totales_color=totales_color stock_total=stock_total variant_count=variant_count read_only=True render_styles=True %}
+</section>
