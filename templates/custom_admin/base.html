@@ -79,6 +79,7 @@
                     <a href="{% url 'marcas' %}" class="{% if request.resolver_match.url_name == 'marcas' %}active{% endif %}">🏷️ Marcas</a>
                     <a href="{% url 'talles' %}" class="{% if request.resolver_match.url_name == 'talles' %}active{% endif %}">📏 Talles</a>
                     <a href="{% url 'estilos' %}" class="{% if request.resolver_match.url_name == 'estilos' %}active{% endif %}">✨ Cortes</a>
+                    <a href="{% url 'calces' %}" class="{% if request.resolver_match.url_name == 'calces' %}active{% endif %}">👖 Calces</a>
                     <a href="{% url 'tipos' %}" class="{% if request.resolver_match.url_name == 'tipos' %}active{% endif %}">🧵 Tipos de tela</a>
                     <a href="{% url 'imprimir_etiquetas' %}" class="{% if request.resolver_match.url_name == 'imprimir_etiquetas' %}active{% endif %}"><i class="fas fa-barcode me-2"></i> Etiquetas 50x25</a>
                     <a href="{% url 'cupones_panel' %}" class="{% if request.resolver_match.url_name == 'cupones_panel' %}active{% endif %}"><i class="fas fa-ticket-alt me-2"></i> Cupones</a>

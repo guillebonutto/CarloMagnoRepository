@@ -1,0 +1,139 @@
+{% extends 'custom_admin/base.html' %}
+{% load static %}
+{% block title %}Gestión de Calces{% endblock %}
+{% block extra_css %}
+<link rel="stylesheet" href="{% static 'css/productos_admin.css' %}" />
+<link rel="stylesheet" href="{% static 'css/talles.css' %}" />
+<style>
+	.calce-add-form {
+		margin-bottom: 24px;
+	}
+
+	.calce-duplicate-warning {
+		display: block;
+		margin-top: 6px;
+		color: #b91c1c;
+		font-size: 0.85rem;
+		font-weight: 600;
+	}
+
+	.calce-duplicate-warning[hidden] {
+		display: none;
+	}
+
+	#calce-nombre[aria-invalid="true"] {
+		border-color: #b91c1c;
+	}
+
+	.calce-kind {
+		color: #475569;
+		font-size: 0.88rem;
+	}
+</style>
+{% endblock %}
+
+{% block content %}
+<div class="main-content">
+	<div class="header">
+		<h1>Gestión de Calces</h1>
+	</div>
+
+	{% if messages %}
+	<div class="messages">
+		{% for message in messages %}
+		<div class="alert alert-{{ message.tags }}">{{ message }}</div>
+		{% endfor %}
+	</div>
+	{% endif %}
+
+	<div class="form-container calce-add-form">
+		<h2>Agregar calce</h2>
+		<form method="post" id="calce-create-form">
+			{% csrf_token %}
+			<div class="form-group">
+				<label for="calce-nombre">Nombre del calce *</label>
+				<input type="text" id="calce-nombre" name="nombre" maxlength="100"
+					placeholder="Ej: Bootcut" value="{{ nombre_value }}" required>
+				<small class="calce-duplicate-warning" id="calce-duplicate-warning"
+					role="status" hidden>Ya existe un calce con ese nombre.</small>
+			</div>
+			<button type="submit" class="btn btn-primary" id="calce-create-button">Agregar calce</button>
+		</form>
+	</div>
+
+	{% if calces %}
+	<div class="estilos-table">
+		<table>
+			<thead>
+				<tr>
+					<th>Calce / fit</th>
+					<th>En productos</th>
+					<th>Tipo</th>
+				</tr>
+			</thead>
+			<tbody>
+				{% for calce in calces %}
+				<tr data-calce-name="{{ calce.nombre }}">
+					<td><span class="estilo-badge">{{ calce.nombre }}</span></td>
+					<td>{{ calce.count }} productos</td>
+					<td class="calce-kind">{% if calce.standard %}Estándar{% else %}Personalizado{% endif %}</td>
+				</tr>
+				{% endfor %}
+			</tbody>
+		</table>
+	</div>
+	{% endif %}
+</div>
+
+<script>
+	(function () {
+		const form = document.getElementById('calce-create-form');
+		const input = document.getElementById('calce-nombre');
+		const warning = document.getElementById('calce-duplicate-warning');
+		const button = document.getElementById('calce-create-button');
+		const existingNames = Array.from(
+			document.querySelectorAll('[data-calce-name]'),
+			row => row.dataset.calceName
+		);
+
+		function normalizeName(value) {
+			return value.trim().toLocaleLowerCase('es-AR')
+				.normalize('NFD')
+				.replace(/n\u0303/g, 'ñ')
+				.replace(/[\u0300-\u036f]/g, '');
+		}
+
+		function validateName() {
+			const start = input.selectionStart;
+			const end = input.selectionEnd;
+			const previousValue = input.value;
+			const leading = previousValue.match(/^\s*/)[0];
+			const characters = Array.from(previousValue.slice(leading.length));
+			if (characters.length) {
+				characters[0] = characters[0].toLocaleUpperCase('es-AR');
+				input.value = leading + characters.join('');
+				const offset = input.value.length - previousValue.length;
+				input.setSelectionRange(
+					Math.max(0, Math.min(input.value.length, start + offset)),
+					Math.max(0, Math.min(input.value.length, end + offset))
+				);
+			}
+
+			const candidate = normalizeName(input.value);
+			const duplicate = Boolean(candidate && existingNames.some(
+				name => normalizeName(name) === candidate
+			));
+			warning.hidden = !duplicate;
+			input.setAttribute('aria-invalid', duplicate ? 'true' : 'false');
+			button.disabled = duplicate;
+			return !duplicate;
+		}
+
+		input.addEventListener('input', validateName);
+		form.addEventListener('submit', event => {
+			if (!validateName()) event.preventDefault();
+		});
+		validateName();
+	})();
+</script>
+{% endblock %}

@@ -14,6 +14,14 @@
         modalProducto: null,
         varianteId: null,
     };
+    let cardPaymentBrickController = null;
+    let cardPaymentBrickMethod = '';
+    let cardPaymentBrickRequestedMethod = '';
+    let cardPaymentBrickRequestId = 0;
+    let mercadoPagoClient = null;
+    let qrPaymentData = null;
+    let qrPollTimer = null;
+    let qrPaymentReference = '';
 
     function esc(value) {
         return String(value == null ? '' : value)
@@ -65,7 +73,9 @@
         try { data = await response.json(); }
         catch (err) { throw new Error('El servidor no devolvió una respuesta válida.'); }
         if (!response.ok || data.ok === false) {
-            throw new Error(data.error || ('Error del servidor (' + response.status + ')'));
+            const error = new Error(data.error || ('Error del servidor (' + response.status + ')'));
+            error.status = response.status;
+            throw error;
         }
         return data;
     }
@@ -238,21 +248,180 @@
         const unidades = state.cart.reduce((sum, it) => sum + it.cantidad, 0);
         $('#cart-count').textContent = `${unidades} ${unidades === 1 ? 'ítem' : 'ítems'}`;
         calcular();
+        actualizarFormularioTarjeta();
     }
 
     function calcular() {
         const subtotal = state.cart.reduce((sum, it) => sum + it.precio * it.cantidad, 0);
         const descuento = Math.max(0, parseFloat($('#descuento').value) || 0);
-        const recibido = Math.max(0, parseFloat($('#recibido').value) || 0);
         const total = Math.max(0, subtotal - descuento);
+        const medio = $('#medio-pago').value;
+        const campoRecibido = $('#recibido');
+        campoRecibido.readOnly = medio !== 'EFECTIVO';
+        if (medio !== 'EFECTIVO') {
+            campoRecibido.value = medio === 'CTA_CTE' ? '0' : total.toFixed(2);
+        }
+        const recibido = Math.max(0, parseFloat(campoRecibido.value) || 0);
         const vuelto = recibido > total ? recibido - total : 0;
         $('#subtotal').textContent = money(subtotal);
         $('#total').textContent = money(total);
         $('#vuelto').textContent = money(vuelto);
+        if (
+            cardPaymentBrickController
+            && cardPaymentBrickMethod === medio
+            && typeof cardPaymentBrickController.update === 'function'
+        ) {
+            const updateResult = cardPaymentBrickController.update({ amount: total });
+            if (updateResult && typeof updateResult.catch === 'function') {
+                updateResult.catch(() => {
+                    $('#pos-card-payment-status').hidden = false;
+                    $('#pos-card-payment-status').textContent =
+                        'No se pudo actualizar el importe. Volvé a cargar el formulario de tarjeta.';
+                });
+            }
+        }
         return { subtotal, descuento, recibido, total, vuelto };
     }
 
     /* ------------------ Cobro ------------------ */
+
+    function desmontarCardPaymentBrick() {
+        cardPaymentBrickRequestId += 1;
+        cardPaymentBrickRequestedMethod = '';
+        cardPaymentBrickMethod = '';
+        if (cardPaymentBrickController) {
+            cardPaymentBrickController.unmount();
+            cardPaymentBrickController = null;
+        }
+        $('#pos-card-payment-brick').replaceChildren();
+    }
+
+    async function actualizarFormularioTarjeta() {
+        const medio = $('#medio-pago').value;
+        const esTarjeta = medio === 'DEBITO' || medio === 'CREDITO';
+        const mostrarFormulario = esTarjeta && state.cart.length > 0;
+        const container = $('#pos-card-payment-container');
+        const botonCobrar = $('#btn-cobrar');
+        container.hidden = !mostrarFormulario;
+        botonCobrar.hidden = mostrarFormulario;
+
+        if (!mostrarFormulario) {
+            desmontarCardPaymentBrick();
+            return;
+        }
+        if (cardPaymentBrickController && cardPaymentBrickMethod === medio) return;
+        if (cardPaymentBrickRequestedMethod === medio) return;
+        if (cardPaymentBrickController || cardPaymentBrickRequestedMethod) {
+            desmontarCardPaymentBrick();
+        }
+
+        const status = $('#pos-card-payment-status');
+        const publicKey = CFG.mercado_pago_public_key;
+        if (!publicKey) {
+            status.hidden = false;
+            status.textContent = 'Falta configurar la clave pública de Mercado Pago en el servidor.';
+            return;
+        }
+        if (typeof window.MercadoPago !== 'function') {
+            status.hidden = false;
+            status.textContent = 'No se pudo cargar el formulario de Mercado Pago. Revisá tu conexión.';
+            return;
+        }
+
+        const requestId = ++cardPaymentBrickRequestId;
+        cardPaymentBrickRequestedMethod = medio;
+        status.hidden = false;
+        status.textContent = 'Cargando formulario de tarjeta…';
+        try {
+            if (!mercadoPagoClient) mercadoPagoClient = new window.MercadoPago(publicKey);
+            const paymentType = medio === 'CREDITO' ? 'credit_card' : 'debit_card';
+            const controller = await mercadoPagoClient.bricks().create(
+                'cardPayment',
+                'pos-card-payment-brick',
+                {
+                    initialization: { amount: calcular().total },
+                    customization: {
+                        paymentMethods: {
+                            types: { included: [paymentType] },
+                        },
+                    },
+                    callbacks: {
+                        onSubmit: ({ formData }) => procesarPagoTarjeta(formData, medio),
+                        onError: () => toast('No se pudo validar el formulario de tarjeta.', 'error'),
+                    },
+                },
+            );
+            if (
+                requestId !== cardPaymentBrickRequestId
+                || $('#medio-pago').value !== medio
+                || !state.cart.length
+            ) {
+                controller.unmount();
+                return;
+            }
+            cardPaymentBrickController = controller;
+            cardPaymentBrickMethod = medio;
+            status.hidden = true;
+            calcular();
+        } catch (err) {
+            if (requestId === cardPaymentBrickRequestId) {
+                status.hidden = false;
+                status.textContent = 'No se pudo cargar el formulario de tarjeta. Revisá la configuración e intentá de nuevo.';
+                toast('No se pudo iniciar el formulario de Mercado Pago.', 'error');
+            }
+        } finally {
+            if (requestId === cardPaymentBrickRequestId) {
+                cardPaymentBrickRequestedMethod = '';
+            }
+        }
+    }
+
+    async function procesarPagoTarjeta(cardPayment, medio) {
+        const importes = calcular();
+        const payload = {
+            items: state.cart.map((it) => ({
+                producto_id: it.producto_id,
+                color_id: it.color_id,
+                talle_id: it.talle_id,
+                cantidad: it.cantidad,
+                precio_unitario: it.precio,
+            })),
+            tipo_comprobante: $('#tipo-comprobante').value,
+            medio_pago: medio,
+            descuento: importes.descuento,
+            card_payment: cardPayment,
+        };
+        try {
+            const result = await api('/pos/api/mercado-pago/tarjeta/', {
+                method: 'POST',
+                body: JSON.stringify(payload),
+            });
+            completarVenta(result);
+            return result;
+        } catch (err) {
+            toast(err.message, 'error');
+            throw err;
+        }
+    }
+
+    function completarVenta(result) {
+        if (qrPollTimer) clearTimeout(qrPollTimer);
+        qrPollTimer = null;
+        qrPaymentReference = '';
+        qrPaymentData = null;
+        $('#modal-qr-payment').classList.add('hidden');
+        mostrarRecibo(result.venta, result.vuelto, result.recibido);
+        desmontarCardPaymentBrick();
+        state.cart = [];
+        $('#descuento').value = '0';
+        $('#recibido').value = '0';
+        sessionStorage.removeItem('pos-mp-cart');
+        sessionStorage.removeItem('pos-qr-pending');
+        renderCart();
+        toast(`${result.venta.numero} registrada por ${money(result.venta.total)}.`, 'ok');
+        cargarCatalogo();
+        if ($('#view-dashboard').classList.contains('active')) cargarResumen();
+    }
 
     async function cobrar(estado) {
         if (!state.cart.length) {
@@ -268,8 +437,18 @@
             precio_unitario: it.precio,
         }));
         const medio = $('#medio-pago').value;
-        if (estado === 'COBRADA' && medio === 'EFECTIVO' && importes.recibido > 0 && importes.recibido < importes.total) {
-            if (!confirm(`Recibiste ${money(importes.recibido)} y el total es ${money(importes.total)}. ¿Cobrar igual?`)) return;
+        if (estado === 'COBRADA' && (medio === 'DEBITO' || medio === 'CREDITO')) {
+            toast('Completá el formulario de tarjeta para confirmar el cobro.', 'info');
+            return;
+        }
+        if (
+            estado === 'COBRADA'
+            && medio !== 'CTA_CTE'
+            && importes.recibido < importes.total
+        ) {
+            toast('El monto recibido no puede ser menor que el total.', 'error');
+            $('#recibido').focus();
+            return;
         }
 
         const payload = {
@@ -277,23 +456,59 @@
             tipo_comprobante: $('#tipo-comprobante').value,
             medio_pago: medio,
             descuento: importes.descuento,
+            recibido: importes.recibido,
             estado: estado,
         };
 
         const boton = estado === 'COBRADA' ? $('#btn-cobrar') : $('#btn-suspender');
+        if (estado === 'COBRADA' && medio === 'MP') {
+            boton.disabled = true;
+            try {
+                const result = await api('/pos/api/mercado-pago/preferencia/', {
+                    method: 'POST', body: JSON.stringify(payload),
+                });
+                sessionStorage.setItem('pos-mp-cart', JSON.stringify({
+                    cart: state.cart,
+                    descuento: $('#descuento').value,
+                }));
+                window.location.assign(result.init_point);
+            } catch (err) {
+                toast(err.message, 'error');
+            } finally {
+                boton.disabled = false;
+            }
+            return;
+        }
+        if (estado === 'COBRADA' && medio === 'QR') {
+            boton.disabled = true;
+            try {
+                const result = await api('/pos/api/mercado-pago/qr/', {
+                    method: 'POST', body: JSON.stringify(payload),
+                });
+                qrPaymentData = {
+                    external_reference: result.external_reference,
+                    qr_image: result.qr_image,
+                    total: result.total,
+                    expires_at: result.expires_at,
+                    cart: state.cart,
+                    descuento: $('#descuento').value,
+                };
+                sessionStorage.setItem('pos-qr-pending', JSON.stringify(qrPaymentData));
+                mostrarPagoQR(qrPaymentData);
+            } catch (err) {
+                toast(err.message, 'error');
+            } finally {
+                boton.disabled = false;
+            }
+            return;
+        }
+
         boton.disabled = true;
         try {
             const result = await api('/pos/api/ventas/', {
                 method: 'POST', body: JSON.stringify(payload),
             });
-            mostrarRecibo(result.venta, importes.vuelto);
-            state.cart = [];
-            $('#descuento').value = '0';
-            $('#recibido').value = '0';
-            renderCart();
-            toast(`${result.venta.numero} registrada por ${money(result.venta.total)}.`, 'ok');
-            cargarCatalogo();
-            if ($('#view-dashboard').classList.contains('active')) cargarResumen();
+            completarVenta(result);
         } catch (err) {
             toast(err.message, 'error');
         } finally {
@@ -301,7 +516,121 @@
         }
     }
 
-    function mostrarRecibo(venta, vuelto) {
+    function restaurarCarritoMercadoPago() {
+        try {
+            const saved = JSON.parse(sessionStorage.getItem('pos-mp-cart') || 'null');
+            if (!saved || !Array.isArray(saved.cart)) return;
+            state.cart = saved.cart;
+            $('#descuento').value = saved.descuento || '0';
+        } catch (err) {
+            sessionStorage.removeItem('pos-mp-cart');
+        }
+    }
+
+    function restaurarPagoQR() {
+        try {
+            const saved = JSON.parse(sessionStorage.getItem('pos-qr-pending') || 'null');
+            if (!saved || !Array.isArray(saved.cart) || !saved.external_reference) return;
+            qrPaymentData = saved;
+            state.cart = saved.cart;
+            $('#descuento').value = saved.descuento || '0';
+            $('#medio-pago').value = 'QR';
+        } catch (err) {
+            sessionStorage.removeItem('pos-qr-pending');
+        }
+    }
+
+    function mostrarPagoQR(data) {
+        if (qrPollTimer) clearTimeout(qrPollTimer);
+        qrPaymentReference = data.external_reference;
+        $('#qr-payment-image').src = data.qr_image;
+        $('#qr-payment-image').hidden = false;
+        $('#qr-payment-amount').textContent = money(data.total);
+        $('#qr-payment-status').textContent =
+            'Escaneá el código. La venta se registrará cuando Mercado Pago confirme el pago.';
+        $('#qr-payment-expires').textContent =
+            'Vence: ' + new Date(data.expires_at).toLocaleString('es-AR');
+        $('#btn-cerrar-qr').hidden = true;
+        $('#modal-qr-payment').classList.remove('hidden');
+        consultarEstadoQR(qrPaymentReference);
+    }
+
+    async function consultarEstadoQR(reference) {
+        if (reference !== qrPaymentReference) return;
+        try {
+            const result = await api('/pos/api/mercado-pago/qr/confirmar/', {
+                method: 'POST',
+                body: JSON.stringify({ external_reference: reference }),
+            });
+            if (result.paid) {
+                completarVenta(result);
+                return;
+            }
+            if (!result.pending) {
+                qrPaymentReference = '';
+                qrPaymentData = null;
+                sessionStorage.removeItem('pos-qr-pending');
+                $('#qr-payment-image').hidden = true;
+                $('#qr-payment-status').textContent = result.message;
+                $('#qr-payment-expires').textContent = '';
+                $('#btn-cerrar-qr').hidden = false;
+                return;
+            }
+            $('#qr-payment-status').textContent = result.message;
+            qrPollTimer = setTimeout(() => consultarEstadoQR(reference), 5000);
+        } catch (err) {
+            if (err.status && err.status < 500) {
+                qrPaymentReference = '';
+                qrPaymentData = null;
+                sessionStorage.removeItem('pos-qr-pending');
+                $('#qr-payment-image').hidden = true;
+                $('#qr-payment-status').textContent = err.message;
+                $('#qr-payment-expires').textContent = '';
+                $('#btn-cerrar-qr').hidden = false;
+                return;
+            }
+            $('#qr-payment-status').textContent =
+                'No se pudo consultar el pago. Reintentando automáticamente…';
+            qrPollTimer = setTimeout(() => consultarEstadoQR(reference), 5000);
+        }
+    }
+
+    async function procesarRetornoMercadoPago() {
+        const params = new URLSearchParams(window.location.search);
+        const externalReference =
+            params.get('external_reference') || params.get('mp_reference');
+        if (!externalReference) return;
+
+        try {
+            const result = await api('/pos/api/mercado-pago/confirmar/', {
+                method: 'POST',
+                body: JSON.stringify({
+                    external_reference: externalReference,
+                    payment_id: params.get('payment_id') || params.get('collection_id'),
+                    status: params.get('status')
+                        || params.get('collection_status')
+                        || params.get('mp_status')
+                        || 'failure',
+                }),
+            });
+            if (!result.paid) {
+                if (!result.pending) {
+                    sessionStorage.removeItem('pos-mp-cart');
+                    window.history.replaceState({}, '', window.location.pathname);
+                }
+                toast(result.message, result.pending ? 'info' : 'error');
+                return;
+            }
+
+            sessionStorage.removeItem('pos-mp-cart');
+            window.history.replaceState({}, '', window.location.pathname);
+            completarVenta(result);
+        } catch (err) {
+            toast(err.message, 'error');
+        }
+    }
+
+    function mostrarRecibo(venta, vuelto, recibido) {
         const items = state.cart.map((it) => `<div class="line">
             <span>${it.cantidad} × ${esc(it.nombre)}</span><span>${money(it.precio * it.cantidad)}</span>
         </div>`).join('');
@@ -310,9 +639,11 @@
             <div class="line"><span>Comprobante</span><strong>${esc(venta.numero)}</strong></div>
             <div class="line"><span>Fecha</span><span>${new Date().toLocaleString('es-AR')}</span></div>
             <div class="line"><span>Estado</span><span>${esc(venta.estado)}</span></div>
+            <div class="line"><span>Medio de pago</span><span>${esc(venta.medio_pago_display)}</span></div>
             <div style="border-bottom:1px dashed var(--muted);margin:9px 0"></div>
             ${items}
             <div class="line total"><span>TOTAL</span><span>${money(venta.total)}</span></div>
+            ${recibido ? `<div class="line"><span>Recibido</span><span>${money(recibido)}</span></div>` : ''}
             ${vuelto ? `<div class="line"><span>Vuelto</span><span>${money(vuelto)}</span></div>` : ''}
             <div class="foot">¡Gracias por tu compra!</div>
         </div>`;
@@ -475,7 +806,9 @@
             $('#' + b.dataset.closeModal).classList.add('hidden');
         }));
         $$('.modal-backdrop').forEach((backdrop) => backdrop.addEventListener('click', (e) => {
-            if (e.target === backdrop) backdrop.classList.add('hidden');
+            if (e.target === backdrop && backdrop.id !== 'modal-qr-payment') {
+                backdrop.classList.add('hidden');
+            }
         }));
 
         $('#cart-lines').addEventListener('click', (e) => {
@@ -487,10 +820,17 @@
 
         $('#descuento').addEventListener('input', calcular);
         $('#recibido').addEventListener('input', calcular);
+        $('#medio-pago').addEventListener('change', () => {
+            calcular();
+            actualizarFormularioTarjeta();
+        });
         $('#btn-cobrar').addEventListener('click', () => cobrar('COBRADA'));
         $('#btn-suspender').addEventListener('click', () => cobrar('SUSPENDIDA'));
         $('#btn-limpiar').addEventListener('click', () => { state.cart = []; renderCart(); });
         $('#btn-recargar').addEventListener('click', cargarCatalogo);
+        $('#btn-cerrar-qr').addEventListener('click', () => {
+            $('#modal-qr-payment').classList.add('hidden');
+        });
 
         $('#inv-buscar').addEventListener('input', renderInventario);
         $('#inv-solo-criticos').addEventListener('change', renderInventario);
@@ -508,7 +848,9 @@
         document.addEventListener('keydown', (e) => {
             if (e.ctrlKey && e.key === 'Enter') { e.preventDefault(); cobrar('COBRADA'); return; }
             if (e.key === 'Escape') {
-                $$('.modal-backdrop').forEach((m) => m.classList.add('hidden'));
+                $$('.modal-backdrop').forEach((m) => {
+                    if (m.id !== 'modal-qr-payment') m.classList.add('hidden');
+                });
                 return;
             }
             const enCampo = /^(INPUT|SELECT|TEXTAREA)$/.test(document.activeElement.tagName);
@@ -528,9 +870,13 @@
         if (CFG.usuario && CFG.usuario.nombre) {
             $('#user-chip').textContent = CFG.usuario.nombre;
         }
+        restaurarCarritoMercadoPago();
+        restaurarPagoQR();
         bindEventos();
         renderCart();
+        if (qrPaymentData) mostrarPagoQR(qrPaymentData);
         cargarCatalogo();
+        procesarRetornoMercadoPago();
     }
 
     init();

@@ -679,6 +679,20 @@
     cursor: pointer;
 }
 
+.quick-modal-field input[aria-invalid="true"] {
+    border-color: #b91c1c;
+}
+
+.quick-duplicate-warning {
+    color: #b91c1c;
+    font-size: 0.8rem;
+    font-weight: 600;
+}
+
+.quick-duplicate-warning[hidden] {
+    display: none;
+}
+
 .quick-modal-footer {
     display: flex;
     justify-content: flex-end;

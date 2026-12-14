@@ -121,6 +121,7 @@ urlpatterns = [
 
     # Cortes
     path('panel/estilos/', admin_views.estilos, name='estilos'),
+    path('panel/calces/', admin_views.calces, name='calces'),
     path('panel/estilos/agregar/', admin_views.agregar_estilo, name='agregar_estilo'),
     path('panel/estilos/<int:pk>/editar/', admin_views.editar_estilo, name='editar_estilo'),
     path('panel/estilos/<int:pk>/eliminar/', admin_views.eliminar_estilo, name='eliminar_estilo'),
@@ -220,6 +221,7 @@ urlpatterns = [
     path('api/sync/push/', __import__('custom_admin.sync_views', fromlist=['api_sync_push']).api_sync_push, name='api_sync_push'),
     path('api/sync/pull/', __import__('custom_admin.sync_views', fromlist=['api_sync_pull']).api_sync_pull, name='api_sync_pull'),
     path('api/sync/catalogo/', __import__('custom_admin.sync_views', fromlist=['api_sync_catalogo']).api_sync_catalogo, name='api_sync_catalogo'),
+    path('api/sync/catalogo/crear/', __import__('custom_admin.sync_views', fromlist=['api_sync_catalogo_create']).api_sync_catalogo_create, name='api_sync_catalogo_create'),
     path('api/sync/pos/', __import__('custom_admin.sync_views', fromlist=['api_sync_pos']).api_sync_pos, name='api_sync_pos'),
 
     # POS web en vivo (consulta la BD principal, sin archivos SQLite locales)
@@ -227,6 +229,11 @@ urlpatterns = [
     path('pos/api/catalogo/', pos_views.api_catalogo, name='pos_api_catalogo'),
     path('pos/api/resumen/', pos_views.api_resumen, name='pos_api_resumen'),
     path('pos/api/ventas/', pos_views.api_registrar_venta, name='pos_api_ventas'),
+    path('pos/api/mercado-pago/tarjeta/', pos_views.api_cobrar_tarjeta_mercado_pago, name='pos_api_mp_tarjeta'),
+    path('pos/api/mercado-pago/qr/', pos_views.api_crear_pago_qr, name='pos_api_mp_qr'),
+    path('pos/api/mercado-pago/qr/confirmar/', pos_views.api_confirmar_pago_qr, name='pos_api_mp_qr_confirmar'),
+    path('pos/api/mercado-pago/preferencia/', pos_views.api_preferencia_mercado_pago, name='pos_api_mp_preferencia'),
+    path('pos/api/mercado-pago/confirmar/', pos_views.api_confirmar_pago_mercado_pago, name='pos_api_mp_confirmar'),
     path('pos/api/caja/', pos_views.api_caja, name='pos_api_caja'),
     path('pos/api/caja/registrar/', pos_views.api_caja_registrar, name='pos_api_caja_registrar'),
 ] + static(settings.STATIC_URL, document_root=settings.STATIC_ROOT)

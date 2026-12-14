@@ -398,8 +398,10 @@ def _stock_matrix_context(
         for color in colores_list:
             stock = cantidades.get((talle.id, color.id), 0)
             field_name = 'stock_{}_{}'.format(talle.id, color.id)
+            stock_value = str(stock)
             if post_data is not None and field_name in post_data:
                 valor = str(post_data[field_name]).strip()
+                stock_value = valor
                 if valor:
                     try:
                         stock = max(0, int(valor))
@@ -408,6 +410,7 @@ def _stock_matrix_context(
             celdas.append({
                 'color': color,
                 'stock': stock,
+                'stock_value': stock_value,
                 'field_name': field_name,
             })
             total_talle += stock
@@ -423,6 +426,21 @@ def _stock_matrix_context(
         'stock_total': stock_total,
         'variant_count': len(stock_items),
     }
+
+
+def _validate_stock_matrix_post(post_data, stock_context):
+    for row in stock_context['rows']:
+        for celda in row['celdas']:
+            valor = post_data.get(celda['field_name'])
+            if valor is None or not str(valor).strip():
+                return 'Completá el stock de cada combinación. Usá 0 si no hay unidades.'
+            try:
+                cantidad = int(valor)
+            except (TypeError, ValueError):
+                return 'Ingresá una cantidad entera válida para cada combinación.'
+            if cantidad < 0:
+                return 'El stock de cada combinación debe ser 0 o mayor.'
+    return None
 
 
 def _guardar_stock_desde_post(request, producto, stock_context):
@@ -460,9 +478,12 @@ def agregar_producto(request):
     if request.method == 'POST':
         form = ProductoForm(request.POST, request.FILES)
         if form.is_valid():
-            form.save()
-            messages.success(request, '✅ Producto creado exitosamente. Ya podés cargar el stock por color y talle.')
-            return redirect('admin_productos')
+            producto = form.save()
+            messages.success(
+                request,
+                '✅ Producto creado exitosamente. Cargá el stock de cada color y talle.',
+            )
+            return redirect('editar_producto', pk=producto.pk)
         else:
             messages.error(request, '❌ Error al crear el producto. Por favor revisa los datos ingresados.')
     else:
@@ -483,19 +504,31 @@ def editar_producto(request, pk):
     producto = get_object_or_404(Producto, pk=pk)
     if request.method == 'POST':
         form = ProductoForm(request.POST, request.FILES, instance=producto)
+        stock_context = None
         if form.is_valid():
-            producto = form.save()
             stock_context = _stock_matrix_context(
                 producto,
                 post_data=request.POST,
                 selected_colores=form.cleaned_data['colores'],
                 selected_talles=form.cleaned_data['talles'],
             )
-            _guardar_stock_desde_post(request, producto, stock_context)
-            messages.success(request, '✅ Producto y stock actualizados exitosamente')
-            return redirect('editar_producto', pk=producto.pk)
+            stock_error = _validate_stock_matrix_post(request.POST, stock_context)
+            if stock_error:
+                form.add_error(None, stock_error)
+            else:
+                producto = form.save()
+                stock_context = _stock_matrix_context(
+                    producto,
+                    post_data=request.POST,
+                    selected_colores=form.cleaned_data['colores'],
+                    selected_talles=form.cleaned_data['talles'],
+                )
+                _guardar_stock_desde_post(request, producto, stock_context)
+                messages.success(request, '✅ Producto y stock actualizados exitosamente')
+                return redirect('editar_producto', pk=producto.pk)
         else:
             messages.error(request, '❌ Error al actualizar el producto. Por favor revisa los datos ingresados.')
+        if stock_context is None:
             stock_context = _stock_matrix_context(
                 producto,
                 post_data=request.POST,
@@ -965,6 +998,63 @@ def estilos(request):
     style_options = Estilo.objects.annotate(productos_count=Count('productos'))
     return render(request, 'custom_admin/estilos.html', {
         'estilos': style_options,
+    })
+
+
+@login_required(login_url='login')
+def calces(request):
+    if not request.user.is_staff:
+        return redirect('home')
+
+    if request.method == 'POST':
+        nombre = _capitalize_catalog_name(request.POST.get('nombre', ''))
+        if not nombre:
+            messages.error(request, 'El nombre del calce es obligatorio.')
+        elif len(nombre) > 100:
+            messages.error(request, 'El nombre del calce no puede superar los 100 caracteres.')
+        else:
+            standard_calces = {
+                _normalize_catalog_name(value)
+                for value, _ in Producto.CALCE_CHOICES
+            } | {
+                _normalize_catalog_name(label.split(' (', 1)[0])
+                for _, label in Producto.CALCE_CHOICES
+            }
+            if (
+                _normalize_catalog_name(nombre) in standard_calces
+                or _catalog_name_exists(Calce, nombre)
+            ):
+                messages.error(request, 'Ya existe un calce con ese nombre.')
+            else:
+                Calce.objects.create(nombre=nombre)
+                messages.success(request, f'Calce "{nombre}" agregado correctamente.')
+                return redirect('calces')
+
+    product_counts = dict(
+        Producto.objects.exclude(calce='')
+        .values('calce')
+        .annotate(total=Count('pk'))
+        .values_list('calce', 'total')
+    )
+    calce_rows = [
+        {
+            'nombre': label,
+            'count': product_counts.get(value, 0),
+            'standard': True,
+        }
+        for value, label in Producto.CALCE_CHOICES
+    ]
+    calce_rows.extend(
+        {
+            'nombre': calce.nombre,
+            'count': product_counts.get(calce.nombre, 0),
+            'standard': False,
+        }
+        for calce in Calce.objects.order_by('nombre')
+    )
+    return render(request, 'custom_admin/calces.html', {
+        'calces': calce_rows,
+        'nombre_value': request.POST.get('nombre', '') if request.method == 'POST' else '',
     })
 
 
@@ -1656,6 +1746,44 @@ def health_check(request):
     return HttpResponse("OK", content_type="text/plain")
 
 
+def _catalog_name_duplicate_error(label, field='nombre'):
+    return JsonResponse(
+        {
+            'success': False,
+            'error': f'Ya existe {label} con ese nombre.',
+            'field': field,
+        },
+        status=409,
+    )
+
+
+def _capitalize_catalog_name(value):
+    value = value.strip()
+    if not value:
+        return value
+    return value[0].upper() + value[1:]
+
+
+def _normalize_catalog_name(value):
+    normalized = unicodedata.normalize('NFD', value.casefold()).replace(
+        'n\u0303',
+        'ñ',
+    )
+    return ''.join(
+        character
+        for character in normalized
+        if unicodedata.category(character) != 'Mn'
+    ).strip()
+
+
+def _catalog_name_exists(model, value, field='nombre'):
+    normalized_value = _normalize_catalog_name(value)
+    return any(
+        _normalize_catalog_name(existing_value) == normalized_value
+        for existing_value in model.objects.values_list(field, flat=True)
+    )
+
+
 @login_required(login_url='login')
 def api_agregar_color(request):
     if not request.user.is_staff:
@@ -1664,21 +1792,17 @@ def api_agregar_color(request):
     if request.method != 'POST':
         return JsonResponse({'success': False, 'error': 'Método no permitido'}, status=405)
 
-    nombre = request.POST.get('nombre', '').strip()
+    nombre = _capitalize_catalog_name(request.POST.get('nombre', ''))
     hex_code = request.POST.get('hex_code', '').strip() or '#000000'
     order = request.POST.get('order', 0)
 
     if not nombre:
         return JsonResponse({'success': False, 'error': 'El nombre del color es obligatorio.'})
+    if len(nombre) > 50:
+        return JsonResponse({'success': False, 'error': 'El nombre del color no puede superar los 50 caracteres.'})
 
-    if Color.objects.filter(nombre__iexact=nombre).exists():
-        color_existente = Color.objects.filter(nombre__iexact=nombre).first()
-        return JsonResponse({
-            'success': True,
-            'id': color_existente.id,
-            'nombre': color_existente.nombre,
-            'mensaje': 'El color ya existía y fue seleccionado.',
-        })
+    if _catalog_name_exists(Color, nombre):
+        return _catalog_name_duplicate_error('un color')
 
     try:
         order = int(order) if order else 0
@@ -1706,15 +1830,15 @@ def api_agregar_marca_recepcion(request):
     if request.method != 'POST':
         return JsonResponse({'success': False, 'error': 'Método no permitido'}, status=405)
 
-    nombre = request.POST.get('nombre', '').strip()
+    nombre = _capitalize_catalog_name(request.POST.get('nombre', ''))
     if not nombre:
         return JsonResponse({'success': False, 'error': 'El nombre de la marca es obligatorio.'})
     if len(nombre) > 100:
         return JsonResponse({'success': False, 'error': 'El nombre de la marca no puede superar los 100 caracteres.'})
 
-    marca = Marca.objects.filter(nombre__iexact=nombre).first()
-    if marca is None:
-        marca = Marca.objects.create(nombre=nombre)
+    if _catalog_name_exists(Marca, nombre):
+        return _catalog_name_duplicate_error('una marca')
+    marca = Marca.objects.create(nombre=nombre)
 
     return JsonResponse({
         'success': True,
@@ -1731,15 +1855,24 @@ def api_agregar_calce(request):
     if request.method != 'POST':
         return JsonResponse({'success': False, 'error': 'Método no permitido'}, status=405)
 
-    nombre = request.POST.get('nombre', '').strip()
+    nombre = _capitalize_catalog_name(request.POST.get('nombre', ''))
     if not nombre:
         return JsonResponse({'success': False, 'error': 'El nombre del calce es obligatorio.'})
     if len(nombre) > 100:
         return JsonResponse({'success': False, 'error': 'El nombre del calce no puede superar los 100 caracteres.'})
 
-    calce = Calce.objects.filter(nombre__iexact=nombre).first()
-    if calce is None:
-        calce = Calce.objects.create(nombre=nombre)
+    standard_calces = {
+        _normalize_catalog_name(value) for value, _ in Producto.CALCE_CHOICES
+    } | {
+        _normalize_catalog_name(label.split(' (', 1)[0])
+        for _, label in Producto.CALCE_CHOICES
+    }
+    if (
+        _normalize_catalog_name(nombre) in standard_calces
+        or _catalog_name_exists(Calce, nombre)
+    ):
+        return _catalog_name_duplicate_error('un calce')
+    calce = Calce.objects.create(nombre=nombre)
 
     return JsonResponse({
         'success': True,
@@ -1758,20 +1891,18 @@ def api_agregar_talle(request):
         return JsonResponse({'success': False, 'error': 'Método no permitido'}, status=405)
 
     abbreviation = request.POST.get('abbreviation', '').strip().upper()
-    nombre = request.POST.get('nombre', '').strip() or abbreviation
+    nombre = _capitalize_catalog_name(request.POST.get('nombre', '')) or abbreviation
     order = request.POST.get('order', 0)
 
     if not abbreviation:
         return JsonResponse({'success': False, 'error': 'La abreviatura del talle es obligatoria (ej: M, L, 42).'})
+    if len(abbreviation) > 10 or len(nombre) > 20:
+        return JsonResponse({'success': False, 'error': 'La abreviatura admite hasta 10 caracteres y el nombre hasta 20.'})
 
-    if Talle.objects.filter(abbreviation__iexact=abbreviation).exists():
-        talle_existente = Talle.objects.filter(abbreviation__iexact=abbreviation).first()
-        return JsonResponse({
-            'success': True,
-            'id': talle_existente.id,
-            'nombre': talle_existente.abbreviation,
-            'mensaje': 'El talle ya existía y fue seleccionado.',
-        })
+    if _catalog_name_exists(Talle, abbreviation, field='abbreviation'):
+        return _catalog_name_duplicate_error('un talle', field='abbreviation')
+    if _catalog_name_exists(Talle, nombre):
+        return _catalog_name_duplicate_error('un talle')
 
     try:
         order = int(order) if order else 0
@@ -1788,6 +1919,7 @@ def api_agregar_talle(request):
         'success': True,
         'id': nuevo_talle.id,
         'nombre': nuevo_talle.abbreviation,
+        'nombre_completo': nuevo_talle.nombre,
     })
 
 
@@ -1800,7 +1932,7 @@ def api_crear_producto_rapido(request):
         return JsonResponse({'success': False, 'error': 'Método no permitido'}, status=405)
 
     codigo = request.POST.get('codigo', '').strip()
-    nombre = request.POST.get('nombre', '').strip()
+    nombre = _capitalize_catalog_name(request.POST.get('nombre', ''))
     precio = request.POST.get('precio', '0').strip()
     descripcion = request.POST.get('descripcion', '').strip() or f'Artículo {nombre}'
 
@@ -1852,20 +1984,16 @@ def api_agregar_estilo(request):
     if request.method != 'POST':
         return JsonResponse({'success': False, 'error': 'Método no permitido'}, status=405)
 
-    nombre = request.POST.get('nombre', '').strip()
+    nombre = _capitalize_catalog_name(request.POST.get('nombre', ''))
     order = request.POST.get('order', 0)
 
     if not nombre:
         return JsonResponse({'success': False, 'error': 'El nombre del corte es obligatorio.'})
+    if len(nombre) > 100:
+        return JsonResponse({'success': False, 'error': 'El nombre del corte no puede superar los 100 caracteres.'})
 
-    if Estilo.objects.filter(nombre__iexact=nombre).exists():
-        estilo_existente = Estilo.objects.filter(nombre__iexact=nombre).first()
-        return JsonResponse({
-            'success': True,
-            'id': estilo_existente.id,
-            'nombre': estilo_existente.nombre,
-            'mensaje': 'El corte ya existía y fue seleccionado.',
-        })
+    if _catalog_name_exists(Estilo, nombre):
+        return _catalog_name_duplicate_error('un corte')
 
     try:
         order = int(order) if order else 0
@@ -1892,20 +2020,16 @@ def api_agregar_tipo(request):
     if request.method != 'POST':
         return JsonResponse({'success': False, 'error': 'Método no permitido'}, status=405)
 
-    nombre = request.POST.get('nombre', '').strip()
+    nombre = _capitalize_catalog_name(request.POST.get('nombre', ''))
     order = request.POST.get('order', 0)
 
     if not nombre:
         return JsonResponse({'success': False, 'error': 'El tipo de tela es obligatorio.'})
+    if len(nombre) > 100:
+        return JsonResponse({'success': False, 'error': 'El tipo de tela no puede superar los 100 caracteres.'})
 
-    if Tipo.objects.filter(nombre__iexact=nombre).exists():
-        tipo_existente = Tipo.objects.filter(nombre__iexact=nombre).first()
-        return JsonResponse({
-            'success': True,
-            'id': tipo_existente.id,
-            'nombre': tipo_existente.nombre,
-            'mensaje': 'El tipo de tela ya existía y fue seleccionado.',
-        })
+    if _catalog_name_exists(Tipo, nombre):
+        return _catalog_name_duplicate_error('un tipo de tela')
 
     try:
         order = int(order) if order else 0

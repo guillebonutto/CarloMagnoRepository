@@ -3,19 +3,28 @@
 Expone la información del ERP en vivo (PostgreSQL/Supabase) y registra ventas
 usando el mismo servicio transaccional que la app de escritorio.
 """
+import base64
+import io
 import json
+import uuid
+from datetime import timedelta
 from decimal import Decimal, InvalidOperation
 from functools import wraps
 
+import qrcode
+from django.conf import settings
 from django.contrib.admin.views.decorators import staff_member_required
-from django.db import transaction
+from django.db import IntegrityError, transaction
 from django.db.models import Case, Count, DecimalField, F, Q, Sum, When
 from django.http import JsonResponse
 from django.shortcuts import render
+from django.urls import reverse
 from django.utils import timezone
 from django.views.decorators.http import require_GET, require_POST
+from requests.exceptions import RequestException
 
 from productos.erp_services import registrar_venta_pos
+from productos.mercado_pago_service import MercadoPagoService
 from productos.models import MovimientoCaja, Producto, ProductoStock, Venta
 
 TIPOS_COMPROBANTE = [
@@ -31,6 +40,7 @@ MEDIOS_PAGO = [
     {'value': 'CREDITO', 'label': 'Tarjeta crédito'},
     {'value': 'TRANSFERENCIA', 'label': 'Transferencia'},
     {'value': 'MP', 'label': 'Mercado Pago'},
+    {'value': 'QR', 'label': 'QR Mercado Pago'},
     {'value': 'CTA_CTE', 'label': 'Cuenta corriente'},
 ]
 
@@ -60,6 +70,7 @@ def _config_payload():
     return {
         'tipos': TIPOS_COMPROBANTE,
         'medios': MEDIOS_PAGO,
+        'mercado_pago_public_key': settings.MERCADO_PAGO_PUBLIC_KEY,
         'usuario': {'nombre': '', 'staff': False},
     }
 
@@ -218,6 +229,75 @@ def _parse_int(raw, campo):
         raise PosValidationError(f'{campo} inválido.')
 
 
+def _preparar_items_venta(items, tipo, estado):
+    if not isinstance(items, list) or not items:
+        raise PosValidationError('El carrito está vacío.')
+
+    preparados = []
+    subtotal = Decimal('0')
+    afecta_stock = estado == 'COBRADA' and tipo != 'PRESUPUESTO'
+    for row in items:
+        if not isinstance(row, dict):
+            raise PosValidationError('Item de carrito inválido.')
+        producto_id = _parse_int(row.get('producto_id'), 'Producto')
+        cantidad = _parse_int(row.get('cantidad'), 'Cantidad')
+        if cantidad < 1 or cantidad > 999:
+            raise PosValidationError('La cantidad debe estar entre 1 y 999.')
+
+        producto = Producto.objects.filter(id=producto_id).first()
+        if not producto:
+            raise PosValidationError(f'No existe el producto #{producto_id}.')
+
+        precio = _parse_decimal(producto.precio, 'El precio unitario')
+        color_id = row.get('color_id') or None
+        talle_id = row.get('talle_id') or None
+        if afecta_stock:
+            if not color_id or not talle_id:
+                raise PosValidationError(
+                    f'Seleccioná color y talle de {producto.nombre}'
+                )
+            stock_row = (
+                ProductoStock.objects.select_for_update()
+                .filter(
+                    producto_id=producto_id,
+                    color_id=color_id,
+                    talle_id=talle_id,
+                )
+                .first()
+            )
+            if not stock_row:
+                raise PosValidationError(
+                    f'Variante inexistente de {producto.nombre}.'
+                )
+            if stock_row.stock < cantidad:
+                raise PosValidationError(
+                    f'Stock insuficiente de {producto.nombre}: hay {stock_row.stock}.'
+                )
+
+        preparados.append({
+            'producto_id': producto_id,
+            'cantidad': cantidad,
+            'precio_unitario': str(precio),
+            'nombre': producto.nombre,
+            'color_id': color_id,
+            'talle_id': talle_id,
+        })
+        subtotal += precio * cantidad
+
+    return preparados, subtotal
+
+
+def _venta_json(venta):
+    return {
+        'id': venta.id,
+        'numero': venta.numero,
+        'total': _money(venta.total),
+        'estado': venta.estado,
+        'medio_pago': venta.medio_pago,
+        'medio_pago_display': venta.get_medio_pago_display(),
+    }
+
+
 @pos_api_required
 @require_POST
 def api_registrar_venta(request):
@@ -236,59 +316,35 @@ def api_registrar_venta(request):
         return JsonResponse({'ok': False, 'error': 'Medio de pago inválido.'}, status=400)
     if estado not in ESTADOS_POS:
         return JsonResponse({'ok': False, 'error': 'Estado de venta inválido.'}, status=400)
-
-    items = data.get('items') or []
-    if not isinstance(items, list) or not items:
-        return JsonResponse({'ok': False, 'error': 'El carrito está vacío.'}, status=400)
+    if estado == 'COBRADA' and medio in {'MP', 'DEBITO', 'CREDITO'}:
+        return JsonResponse({
+            'ok': False,
+            'error': 'Completá el pago con tarjeta o Mercado Pago desde su formulario.',
+        }, status=400)
+    if estado == 'COBRADA' and medio == 'QR':
+        return JsonResponse({
+            'ok': False,
+            'error': 'Generá y confirmá el pago desde el formulario de QR.',
+        }, status=400)
 
     try:
         descuento = _parse_decimal(data.get('descuento', 0), 'El descuento')
 
         with transaction.atomic():
-            preparados = []
-            for row in items:
-                if not isinstance(row, dict):
-                    raise PosValidationError('Item de carrito inválido.')
-                producto_id = _parse_int(row.get('producto_id'), 'Producto')
-                cantidad = _parse_int(row.get('cantidad'), 'Cantidad')
-                if cantidad < 1 or cantidad > 999:
-                    raise PosValidationError('La cantidad debe estar entre 1 y 999.')
-
-                producto = Producto.objects.filter(id=producto_id).first()
-                if not producto:
-                    raise PosValidationError(f'No existe el producto #{producto_id}.')
-
-                precio = _parse_decimal(
-                    row.get('precio_unitario', producto.precio), 'El precio unitario'
+            preparados, subtotal = _preparar_items_venta(
+                data.get('items') or [],
+                tipo,
+                estado,
+            )
+            total = max(Decimal('0'), subtotal - descuento)
+            recibido = _parse_decimal(
+                data.get('recibido', 0),
+                'El monto recibido',
+            )
+            if estado == 'COBRADA' and medio != 'CTA_CTE' and recibido < total:
+                raise PosValidationError(
+                    'El monto recibido no puede ser menor que el total de la venta.'
                 )
-                color_id = row.get('color_id') or None
-                talle_id = row.get('talle_id') or None
-                afecta_stock = estado == 'COBRADA' and tipo != 'PRESUPUESTO'
-
-                if afecta_stock:
-                    if not color_id or not talle_id:
-                        raise PosValidationError(
-                            f'Seleccioná color y talle de {producto.nombre}'
-                        )
-                    stock_row = (
-                        ProductoStock.objects.select_for_update()
-                        .filter(producto_id=producto_id, color_id=color_id, talle_id=talle_id)
-                        .first()
-                    )
-                    if not stock_row:
-                        raise PosValidationError(f'Variante inexistente de {producto.nombre}.')
-                    if stock_row.stock < cantidad:
-                        raise PosValidationError(
-                            f'Stock insuficiente de {producto.nombre}: hay {stock_row.stock}.'
-                        )
-
-                preparados.append({
-                    'producto_id': producto_id,
-                    'cantidad': cantidad,
-                    'precio_unitario': str(precio),
-                    'color_id': color_id,
-                    'talle_id': talle_id,
-                })
 
             venta = registrar_venta_pos(
                 preparados,
@@ -304,12 +360,562 @@ def api_registrar_venta(request):
 
     return JsonResponse({
         'ok': True,
-        'venta': {
-            'id': venta.id,
-            'numero': venta.numero,
-            'total': _money(venta.total),
-            'estado': venta.estado,
-        },
+        'venta': _venta_json(venta),
+        'recibido': _money(recibido),
+        'vuelto': _money(max(Decimal('0'), recibido - venta.total)),
+    })
+
+
+@pos_api_required
+@require_POST
+def api_cobrar_tarjeta_mercado_pago(request):
+    try:
+        data = json.loads(request.body.decode('utf-8'))
+    except (ValueError, UnicodeDecodeError, AttributeError):
+        return JsonResponse({'ok': False, 'error': 'JSON inválido.'}, status=400)
+
+    medio = str(data.get('medio_pago', '')).upper()
+    if medio not in {'DEBITO', 'CREDITO'}:
+        return JsonResponse({'ok': False, 'error': 'Tipo de tarjeta inválido.'}, status=400)
+    if not settings.MERCADO_PAGO_ACCESS_TOKEN:
+        return JsonResponse({
+            'ok': False,
+            'error': 'Mercado Pago no está configurado en el servidor.',
+        }, status=503)
+
+    tipo = str(data.get('tipo_comprobante', 'TICKET')).upper()
+    if tipo not in {t['value'] for t in TIPOS_COMPROBANTE} or tipo == 'PRESUPUESTO':
+        return JsonResponse({'ok': False, 'error': 'Tipo de comprobante inválido.'}, status=400)
+
+    card_data = data.get('card_payment')
+    if not isinstance(card_data, dict):
+        return JsonResponse({'ok': False, 'error': 'Faltan los datos de la tarjeta.'}, status=400)
+
+    token = str(card_data.get('token') or '').strip()
+    payment_method_id = str(card_data.get('payment_method_id') or '').strip()
+    if not token or not payment_method_id:
+        return JsonResponse({'ok': False, 'error': 'Completá los datos de la tarjeta.'}, status=400)
+
+    try:
+        descuento = _parse_decimal(data.get('descuento', 0), 'El descuento')
+        installments = _parse_int(card_data.get('installments'), 'Las cuotas')
+        if installments < 1:
+            raise PosValidationError('La cantidad de cuotas debe ser mayor que cero.')
+        if medio == 'DEBITO' and installments != 1:
+            raise PosValidationError('Las tarjetas de débito deben cobrarse en una cuota.')
+
+        with transaction.atomic():
+            preparados, subtotal = _preparar_items_venta(
+                data.get('items') or [],
+                tipo,
+                'COBRADA',
+            )
+            total = max(Decimal('0'), subtotal - descuento)
+            importe_tarjeta = _parse_decimal(
+                card_data.get('transaction_amount'),
+                'El importe de la tarjeta',
+                permitir_cero=False,
+            )
+            if total <= 0 or importe_tarjeta != total:
+                raise PosValidationError(
+                    'El importe de la tarjeta no coincide con el total de la venta.'
+                )
+
+            external_reference = uuid.uuid4()
+            payer = card_data.get('payer')
+            if not isinstance(payer, dict):
+                raise PosValidationError('Faltan los datos del titular de la tarjeta.')
+            payment_data = {
+                'transaction_amount': float(total),
+                'token': token,
+                'description': 'Venta POS Carlo Magno',
+                'installments': installments,
+                'payment_method_id': payment_method_id,
+                'issuer_id': card_data.get('issuer_id'),
+                'payer': payer,
+                'external_reference': str(external_reference),
+                'statement_descriptor': 'CARLOMAGNO',
+            }
+            if card_data.get('payment_method_option_id'):
+                payment_data['payment_method_option_id'] = card_data['payment_method_option_id']
+            if card_data.get('processing_mode'):
+                payment_data['processing_mode'] = card_data['processing_mode']
+
+            payment = MercadoPagoService().procesar_pago_tarjeta(payment_data)
+            if payment.get('status') != 'approved':
+                raise PosValidationError(
+                    payment.get('status_detail') or 'Mercado Pago no aprobó el pago.'
+                )
+
+            medio_aprobado = {
+                'credit_card': 'CREDITO',
+                'debit_card': 'DEBITO',
+                'prepaid_card': 'DEBITO',
+            }.get(payment.get('payment_type_id'))
+            if not medio_aprobado:
+                raise PosValidationError(
+                    'Mercado Pago aprobó un medio de pago distinto a una tarjeta.'
+                )
+
+            venta = registrar_venta_pos(
+                preparados,
+                tipo_comprobante=tipo,
+                medio_pago=medio_aprobado,
+                descuento=descuento,
+                vendedor=request.user,
+                estado='COBRADA',
+                origen_stock='web',
+                external_id=external_reference,
+            )
+    except PosValidationError as exc:
+        return JsonResponse({'ok': False, 'error': str(exc)}, status=400)
+    except (ValueError, RequestException) as exc:
+        return JsonResponse({
+            'ok': False,
+            'error': f'No se pudo procesar la tarjeta: {exc}',
+        }, status=502)
+
+    return JsonResponse({
+        'ok': True,
+        'success': True,
+        'venta': _venta_json(venta),
+        'recibido': _money(venta.total),
+        'vuelto': 0,
+    })
+
+
+def _qr_image_data_uri(qr_data):
+    image = qrcode.make(qr_data, box_size=8, border=4)
+    buffer = io.BytesIO()
+    image.save(buffer, format='PNG')
+    encoded = base64.b64encode(buffer.getvalue()).decode('ascii')
+    return f'data:image/png;base64,{encoded}'
+
+
+@pos_api_required
+@require_POST
+def api_crear_pago_qr(request):
+    try:
+        data = json.loads(request.body.decode('utf-8'))
+    except (ValueError, UnicodeDecodeError, AttributeError):
+        return JsonResponse({'ok': False, 'error': 'JSON inválido.'}, status=400)
+
+    if str(data.get('medio_pago', '')).upper() != 'QR':
+        return JsonResponse({'ok': False, 'error': 'Elegí QR como medio de pago.'}, status=400)
+    if not settings.MERCADO_PAGO_ACCESS_TOKEN or not settings.MERCADO_PAGO_POS_ID:
+        return JsonResponse({
+            'ok': False,
+            'error': 'Configurá Mercado Pago y el identificador de punto de venta para cobrar con QR.',
+        }, status=503)
+
+    tipo = str(data.get('tipo_comprobante', 'TICKET')).upper()
+    if tipo not in {t['value'] for t in TIPOS_COMPROBANTE} or tipo in {'PRESUPUESTO', 'NC'}:
+        return JsonResponse({'ok': False, 'error': 'Tipo de comprobante inválido para cobrar.'}, status=400)
+
+    try:
+        descuento = _parse_decimal(
+            data.get('descuento', 0),
+            'El descuento',
+        ).quantize(Decimal('0.01'))
+        with transaction.atomic():
+            preparados, subtotal = _preparar_items_venta(
+                data.get('items') or [],
+                tipo,
+                'COBRADA',
+            )
+        total = max(Decimal('0'), subtotal - descuento).quantize(Decimal('0.01'))
+        if total <= 0:
+            raise PosValidationError('El total debe ser mayor que cero para iniciar el pago.')
+    except PosValidationError as exc:
+        return JsonResponse({'ok': False, 'error': str(exc)}, status=400)
+
+    external_reference = uuid.uuid4()
+    expires_at = timezone.now() + timedelta(minutes=10)
+    expiration_date = expires_at.isoformat(timespec='milliseconds').replace('+00:00', 'Z')
+    descripcion = ', '.join(
+        f"{item['cantidad']} × {item['nombre']}"
+        for item in preparados
+    )
+    try:
+        qr_order = MercadoPagoService().crear_qr_pos(
+            settings.MERCADO_PAGO_POS_ID,
+            external_reference,
+            total,
+            descripcion,
+            expiration_date,
+        )
+        qr_image = _qr_image_data_uri(qr_order['qr_data'])
+    except (ValueError, RequestException) as exc:
+        return JsonResponse({
+            'ok': False,
+            'error': f'No se pudo generar el QR de Mercado Pago: {exc}',
+        }, status=502)
+
+    pending = dict(request.session.get('pos_qr_pending', {}))
+    pending[str(external_reference)] = {
+        'items': preparados,
+        'tipo_comprobante': tipo,
+        'descuento': str(descuento),
+        'total': str(total),
+        'order_id': qr_order['in_store_order_id'],
+        'expires_at': expires_at.timestamp(),
+    }
+    request.session['pos_qr_pending'] = dict(list(pending.items())[-10:])
+    return JsonResponse({
+        'ok': True,
+        'external_reference': str(external_reference),
+        'qr_image': qr_image,
+        'total': _money(total),
+        'expires_at': expiration_date,
+    })
+
+
+@pos_api_required
+@require_POST
+def api_confirmar_pago_qr(request):
+    try:
+        data = json.loads(request.body.decode('utf-8'))
+    except (ValueError, UnicodeDecodeError, AttributeError):
+        return JsonResponse({'ok': False, 'error': 'JSON inválido.'}, status=400)
+
+    try:
+        external_reference = uuid.UUID(str(data.get('external_reference', '')))
+    except (ValueError, AttributeError, TypeError):
+        return JsonResponse({'ok': False, 'error': 'Referencia de pago inválida.'}, status=400)
+
+    reference_key = str(external_reference)
+    existing_sale = Venta.objects.filter(external_id=external_reference).first()
+    pending = request.session.get('pos_qr_pending', {})
+    if existing_sale:
+        pending.pop(reference_key, None)
+        request.session['pos_qr_pending'] = pending
+        return JsonResponse({
+            'ok': True,
+            'paid': True,
+            'venta': _venta_json(existing_sale),
+            'recibido': _money(existing_sale.total),
+            'vuelto': 0,
+        })
+
+    pending_sale = pending.get(reference_key)
+    if not pending_sale:
+        return JsonResponse({
+            'ok': False,
+            'error': 'No se encontró el cobro QR pendiente en esta sesión.',
+        }, status=404)
+    qr_expired = timezone.now().timestamp() >= pending_sale['expires_at']
+    if not settings.MERCADO_PAGO_ACCESS_TOKEN:
+        return JsonResponse({
+            'ok': False,
+            'error': 'Mercado Pago no está configurado en el servidor.',
+        }, status=503)
+
+    try:
+        payment_search = MercadoPagoService().buscar_pagos_qr(external_reference)
+    except (ValueError, RequestException) as exc:
+        return JsonResponse({
+            'ok': False,
+            'error': f'No se pudo consultar el pago QR: {exc}',
+        }, status=502)
+
+    results = payment_search.get('results')
+    if not isinstance(results, list):
+        return JsonResponse({
+            'ok': False,
+            'error': 'Mercado Pago devolvió una respuesta de pagos inválida.',
+        }, status=502)
+    matching_payments = [
+        payment for payment in results
+        if isinstance(payment, dict)
+        and payment.get('external_reference') == reference_key
+    ]
+    approved_payment = next(
+        (payment for payment in matching_payments if payment.get('status') == 'approved'),
+        None,
+    )
+    if not approved_payment:
+        if qr_expired:
+            pending.pop(reference_key, None)
+            request.session['pos_qr_pending'] = pending
+            return JsonResponse({
+                'ok': True,
+                'paid': False,
+                'pending': False,
+                'message': 'El QR venció. La venta no se registró.',
+            })
+        return JsonResponse({
+            'ok': True,
+            'paid': False,
+            'pending': True,
+            'message': 'Esperando la confirmación del pago QR.',
+        })
+
+    try:
+        payment_total = Decimal(str(approved_payment.get('transaction_amount')))
+    except (InvalidOperation, ValueError, TypeError):
+        return JsonResponse({'ok': False, 'error': 'Mercado Pago devolvió un importe inválido.'}, status=502)
+    if (
+        payment_total != Decimal(pending_sale['total'])
+        or approved_payment.get('currency_id') != 'ARS'
+    ):
+        return JsonResponse({
+            'ok': False,
+            'error': 'El pago aprobado no coincide con el importe de esta venta.',
+        }, status=409)
+
+    try:
+        with transaction.atomic():
+            prepared_items, _ = _preparar_items_venta(
+                pending_sale['items'],
+                pending_sale['tipo_comprobante'],
+                'COBRADA',
+            )
+            for current_item, pending_item in zip(prepared_items, pending_sale['items']):
+                current_item['precio_unitario'] = pending_item['precio_unitario']
+                current_item['nombre'] = pending_item['nombre']
+            venta = registrar_venta_pos(
+                prepared_items,
+                tipo_comprobante=pending_sale['tipo_comprobante'],
+                medio_pago='QR',
+                descuento=Decimal(pending_sale['descuento']),
+                vendedor=request.user,
+                estado='COBRADA',
+                origen_stock='web',
+                external_id=external_reference,
+            )
+    except PosValidationError as exc:
+        return JsonResponse({'ok': False, 'error': str(exc)}, status=409)
+    except IntegrityError:
+        venta = Venta.objects.filter(external_id=external_reference).first()
+        if not venta:
+            raise
+
+    pending.pop(reference_key, None)
+    request.session['pos_qr_pending'] = pending
+    return JsonResponse({
+        'ok': True,
+        'paid': True,
+        'venta': _venta_json(venta),
+        'recibido': _money(venta.total),
+        'vuelto': 0,
+    })
+
+
+@pos_api_required
+@require_POST
+def api_preferencia_mercado_pago(request):
+    try:
+        data = json.loads(request.body.decode('utf-8'))
+    except (ValueError, UnicodeDecodeError, AttributeError):
+        return JsonResponse({'ok': False, 'error': 'JSON inválido.'}, status=400)
+
+    if not settings.MERCADO_PAGO_ACCESS_TOKEN:
+        return JsonResponse({
+            'ok': False,
+            'error': 'Mercado Pago no está configurado en el servidor.',
+        }, status=503)
+
+    tipo = str(data.get('tipo_comprobante', 'TICKET')).upper()
+    if tipo not in {t['value'] for t in TIPOS_COMPROBANTE}:
+        return JsonResponse({'ok': False, 'error': 'Tipo de comprobante inválido.'}, status=400)
+    if str(data.get('medio_pago', '')).upper() != 'MP':
+        return JsonResponse({
+            'ok': False,
+            'error': 'Elegí Mercado Pago como medio de pago para abrir la pasarela.',
+        }, status=400)
+    if tipo == 'PRESUPUESTO':
+        return JsonResponse({
+            'ok': False,
+            'error': 'Un presupuesto no se puede cobrar con Mercado Pago.',
+        }, status=400)
+
+    try:
+        descuento = _parse_decimal(data.get('descuento', 0), 'El descuento')
+        with transaction.atomic():
+            preparados, subtotal = _preparar_items_venta(
+                data.get('items') or [],
+                tipo,
+                'COBRADA',
+            )
+        total = max(Decimal('0'), subtotal - descuento)
+        if total <= 0:
+            raise PosValidationError('El total debe ser mayor que cero para iniciar el pago.')
+    except PosValidationError as exc:
+        return JsonResponse({'ok': False, 'error': str(exc)}, status=400)
+
+    external_reference = uuid.uuid4()
+    pos_url = request.build_absolute_uri(reverse('pos_app'))
+    success_url = f'{pos_url}?mp_reference={external_reference}'
+    failure_url = f'{pos_url}?mp_reference={external_reference}&mp_status=failure'
+    pending_url = f'{pos_url}?mp_reference={external_reference}&mp_status=pending'
+    descripcion = ', '.join(
+        f"{item['cantidad']} × {item['nombre']}"
+        for item in preparados
+    )
+
+    try:
+        preference = MercadoPagoService().crear_preferencia_pos(
+            total,
+            external_reference,
+            descripcion,
+            success_url,
+            failure_url,
+            pending_url,
+        )
+    except (ValueError, RequestException) as exc:
+        return JsonResponse({
+            'ok': False,
+            'error': f'No se pudo iniciar Mercado Pago: {exc}',
+        }, status=502)
+
+    if settings.MERCADO_PAGO_ACCESS_TOKEN.startswith('TEST-'):
+        init_point = preference.get('sandbox_init_point') or preference.get('init_point')
+    else:
+        init_point = preference.get('init_point') or preference.get('sandbox_init_point')
+    if not init_point:
+        return JsonResponse({
+            'ok': False,
+            'error': 'Mercado Pago no devolvió el enlace de pago.',
+        }, status=502)
+
+    pending = dict(request.session.get('pos_mp_pending', {}))
+    pending[str(external_reference)] = {
+        'items': preparados,
+        'tipo_comprobante': tipo,
+        'descuento': str(descuento),
+        'total': str(total),
+    }
+    request.session['pos_mp_pending'] = dict(list(pending.items())[-10:])
+
+    return JsonResponse({
+        'ok': True,
+        'init_point': init_point,
+        'external_reference': str(external_reference),
+    })
+
+
+@pos_api_required
+@require_POST
+def api_confirmar_pago_mercado_pago(request):
+    try:
+        data = json.loads(request.body.decode('utf-8'))
+    except (ValueError, UnicodeDecodeError, AttributeError):
+        return JsonResponse({'ok': False, 'error': 'JSON inválido.'}, status=400)
+
+    try:
+        external_reference = uuid.UUID(str(data.get('external_reference', '')))
+    except (ValueError, AttributeError, TypeError):
+        return JsonResponse({'ok': False, 'error': 'Referencia de pago inválida.'}, status=400)
+
+    reference_key = str(external_reference)
+    payment_status = str(data.get('status', '')).lower()
+    pending = request.session.get('pos_mp_pending', {})
+    pending_sale = pending.get(reference_key)
+
+    if payment_status in {'pending', 'in_process'}:
+        return JsonResponse({
+            'ok': True,
+            'paid': False,
+            'pending': True,
+            'message': 'Mercado Pago todavía está procesando el pago.',
+        })
+
+    if payment_status != 'approved':
+        pending.pop(reference_key, None)
+        request.session['pos_mp_pending'] = pending
+        return JsonResponse({
+            'ok': True,
+            'paid': False,
+            'message': 'El pago no fue aprobado. La venta no se registró.',
+        })
+
+    existing_sale = Venta.objects.filter(external_id=external_reference).first()
+    if existing_sale:
+        return JsonResponse({
+            'ok': True,
+            'paid': True,
+            'venta': _venta_json(existing_sale),
+            'recibido': _money(existing_sale.total),
+            'vuelto': 0,
+        })
+    if not pending_sale:
+        return JsonResponse({
+            'ok': False,
+            'error': 'No se encontró la venta pendiente de este pago en esta sesión.',
+        }, status=404)
+
+    payment_id = str(data.get('payment_id', ''))
+    if not payment_id.isdigit():
+        return JsonResponse({'ok': False, 'error': 'Identificador de pago inválido.'}, status=400)
+    if not settings.MERCADO_PAGO_ACCESS_TOKEN:
+        return JsonResponse({
+            'ok': False,
+            'error': 'Mercado Pago no está configurado en el servidor.',
+        }, status=503)
+
+    try:
+        payment = MercadoPagoService().obtener_pago(payment_id)
+    except (ValueError, RequestException) as exc:
+        return JsonResponse({
+            'ok': False,
+            'error': f'No se pudo verificar el pago en Mercado Pago: {exc}',
+        }, status=502)
+
+    try:
+        pago_total = Decimal(str(payment.get('transaction_amount'))).quantize(
+            Decimal('0.01'),
+        )
+        venta_total = Decimal(pending_sale['total']).quantize(Decimal('0.01'))
+    except (InvalidOperation, TypeError, KeyError):
+        return JsonResponse({
+            'ok': False,
+            'error': 'Mercado Pago devolvió un importe inválido.',
+        }, status=502)
+
+    if (
+        payment.get('status') != 'approved'
+        or str(payment.get('external_reference')) != reference_key
+        or payment.get('currency_id') != 'ARS'
+        or pago_total != venta_total
+    ):
+        return JsonResponse({
+            'ok': False,
+            'error': 'El pago no coincide con esta venta o no figura aprobado.',
+        }, status=400)
+
+    try:
+        with transaction.atomic():
+            preparados, subtotal = _preparar_items_venta(
+                pending_sale['items'],
+                pending_sale['tipo_comprobante'],
+                'COBRADA',
+            )
+            descuento = Decimal(pending_sale['descuento'])
+            if max(Decimal('0'), subtotal - descuento) != venta_total:
+                raise PosValidationError(
+                    'El importe de la venta cambió durante el pago.'
+                )
+            venta = registrar_venta_pos(
+                preparados,
+                tipo_comprobante=pending_sale['tipo_comprobante'],
+                medio_pago='MP',
+                descuento=descuento,
+                vendedor=request.user,
+                estado='COBRADA',
+                origen_stock='web',
+                external_id=external_reference,
+            )
+    except PosValidationError as exc:
+        return JsonResponse({'ok': False, 'error': str(exc)}, status=409)
+
+    pending.pop(reference_key, None)
+    request.session['pos_mp_pending'] = pending
+    return JsonResponse({
+        'ok': True,
+        'paid': True,
+        'venta': _venta_json(venta),
+        'recibido': _money(venta.total),
+        'vuelto': 0,
     })
 
 

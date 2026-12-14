@@ -4,6 +4,7 @@ from datetime import datetime, timezone as dt_timezone
 from decimal import Decimal
 from importlib import import_module
 from types import SimpleNamespace
+from unittest.mock import patch
 
 from django.apps import apps as django_apps
 from django.contrib.auth import get_user_model
@@ -16,7 +17,27 @@ from django.utils import timezone
 
 from productos.forms import ProductoForm
 from productos.cache_keys import PRODUCT_FORM_CHOICES_CACHE_KEY
-from productos.models import Calce, Categoria, Color, Estilo, Marca, Pedido, Producto, ProductoStock, Talle, Tipo
+from productos.models import (
+    Calce,
+    Categoria,
+    Cliente,
+    Color,
+    Estilo,
+    Marca,
+    MovimientoCaja,
+    MovimientoCuentaCorriente,
+    MovimientoProveedor,
+    MovimientoVendedor,
+    Pedido,
+    Producto,
+    ProductoStock,
+    Proveedor,
+    Talle,
+    Tipo,
+    Venta,
+    VentaPago,
+    Vendedor,
+)
 
 
 @override_settings(EMAIL_BACKEND='django.core.mail.backends.locmem.EmailBackend')
@@ -261,11 +282,19 @@ class PanelProductEditTests(TestCase):
             reverse('editar_producto', args=[self.product.pk]),
         )
         self.assertContains(edit_response, 'Categoría / subcategoría')
-        self.assertContains(edit_response, 'Corte (opcional)')
         self.assertContains(edit_response, 'Recto (Regular / Straight)')
         self.assertContains(edit_response, 'Pinzado (Pleated)')
         self.assertContains(edit_response, 'Corte Chino')
         self.assertContains(edit_response, 'Slim / Entallado')
+
+    def test_edit_product_marks_calce_and_corte_with_asterisks(self):
+        response = self.client.get(
+            reverse('editar_producto', args=[self.product.pk]),
+        )
+
+        self.assertContains(response, 'Calce / fit *')
+        self.assertContains(response, 'Corte *')
+        self.assertNotContains(response, '(opcional)')
 
     def test_new_product_form_has_quick_add_for_calce_brand_and_cut(self):
         response = self.client.get(reverse('agregar_producto'))
@@ -274,9 +303,91 @@ class PanelProductEditTests(TestCase):
         self.assertContains(response, '>+ Marca</button>')
         self.assertContains(response, '>+ Calce</button>')
         self.assertContains(response, '>+ Corte</button>')
+        self.assertContains(response, 'id="catalog-quick-add-error"')
         self.assertContains(response, reverse('api_agregar_marca_recepcion'))
         self.assertContains(response, reverse('api_agregar_calce'))
         self.assertContains(response, reverse('api_agregar_estilo'))
+
+    def test_new_product_redirects_to_stock_matrix_for_selected_variants(self):
+        color = Color.objects.create(nombre='Verde producto nuevo', hex_code='#008000')
+        talle = Talle.objects.create(nombre='Grande producto nuevo', abbreviation='G')
+        create_response = self.client.post(
+            reverse('agregar_producto'),
+            {
+                'codigo': 'TEST-NEW-STOCK-001',
+                'nombre': 'Producto nuevo con stock',
+                'descripcion': 'Producto para cargar stock al crearlo.',
+                'precio': '100.00',
+                'categoria': '',
+                'marca': str(self.original_brand.pk),
+                'calce': 'RECTO',
+                'estilo': '',
+                'tipo': '',
+                'talles': [str(talle.pk)],
+                'colores': [str(color.pk)],
+                'esta_activo': 'on',
+            },
+        )
+
+        product = Producto.objects.get(codigo='TEST-NEW-STOCK-001')
+        edit_url = reverse('editar_producto', args=[product.pk])
+        self.assertRedirects(create_response, edit_url)
+
+        edit_response = self.client.get(edit_url)
+        stock_field = 'stock_{}_{}'.format(talle.pk, color.pk)
+        self.assertContains(edit_response, 'class="stock-matrix-wrap"')
+        self.assertRegex(
+            edit_response.content.decode(),
+            r'<input[^>]*name="{}"[^>]*value="0"'.format(stock_field),
+        )
+
+        stock_response = self.client.post(
+            edit_url,
+            {
+                'codigo': product.codigo,
+                'nombre': product.nombre,
+                'descripcion': product.descripcion,
+                'precio': str(product.precio),
+                'categoria': '',
+                'marca': str(self.original_brand.pk),
+                'calce': 'RECTO',
+                'estilo': '',
+                'tipo': '',
+                'talles': [str(talle.pk)],
+                'colores': [str(color.pk)],
+                stock_field: '7',
+                'esta_activo': 'on',
+            },
+        )
+
+        self.assertRedirects(stock_response, edit_url)
+        self.assertEqual(
+            ProductoStock.objects.get(
+                producto=product,
+                color=color,
+                talle=talle,
+            ).stock,
+            7,
+        )
+
+    def test_catalog_menu_opens_calces_page_and_custom_calces_can_be_added(self):
+        response = self.client.get(reverse('calces'))
+
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, 'Gestión de Calces')
+        self.assertContains(response, 'href="{}"'.format(reverse('calces')))
+        self.assertContains(response, 'Recto (Regular / Straight)')
+
+        response = self.client.post(reverse('calces'), {'nombre': 'bootcut'})
+
+        self.assertRedirects(response, reverse('calces'))
+        self.assertTrue(Calce.objects.filter(nombre='Bootcut').exists())
+
+        response = self.client.post(reverse('calces'), {'nombre': 'BOOTCUT'})
+
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, 'Ya existe un calce con ese nombre.')
+        self.assertEqual(Calce.objects.filter(nombre__iexact='Bootcut').count(), 1)
 
     def test_edit_product_color_choices_are_named_and_clickable(self):
         Color.objects.create(nombre='Azul para elegir', hex_code='#0000FF')
@@ -313,6 +424,12 @@ class PanelProductEditTests(TestCase):
             str(talle.pk),
             [str(value) for value in response.context['form']['talles'].value()],
         )
+        stock_input = re.search(
+            r'<input\b[^>]*name="stock_{}_{}"[^>]*>'.format(talle.pk, color.pk),
+            response.content.decode(),
+        )
+        self.assertIsNotNone(stock_input)
+        self.assertRegex(stock_input.group(), r'\brequired(?:\s|=|>)')
         self.assertContains(response, 'Guardar variantes y stock')
         self.assertRegex(
             response.content.decode(),
@@ -325,6 +442,45 @@ class PanelProductEditTests(TestCase):
             response.content.index(b'class="stock-matrix-wrap"'),
             response.content.index(b'Imagen del Producto'),
         )
+
+    def test_edit_product_rejects_missing_stock_for_any_variant(self):
+        color = Color.objects.create(nombre='Negro obligatorio', hex_code='#000000')
+        talle = Talle.objects.create(nombre='Mediano obligatorio', abbreviation='M')
+        stock = ProductoStock.objects.create(
+            producto=self.product,
+            color=color,
+            talle=talle,
+            stock=6,
+        )
+
+        response = self.client.post(
+            reverse('editar_producto', args=[self.product.pk]),
+            {
+                'codigo': self.product.codigo,
+                'nombre': 'No guardar este cambio',
+                'descripcion': self.product.descripcion,
+                'precio': str(self.product.precio),
+                'categoria': '',
+                'marca': str(self.original_brand.pk),
+                'talles': [str(talle.pk)],
+                'colores': [str(color.pk)],
+                'stock_{}_{}'.format(talle.pk, color.pk): '',
+                'esta_activo': 'on',
+            },
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, 'Completá el stock de cada combinación')
+        stock_input = re.search(
+            r'<input\b[^>]*name="stock_{}_{}"[^>]*>'.format(talle.pk, color.pk),
+            response.content.decode(),
+        )
+        self.assertIsNotNone(stock_input)
+        self.assertIn('value=""', stock_input.group())
+        self.product.refresh_from_db()
+        stock.refresh_from_db()
+        self.assertEqual(self.product.nombre, 'Producto de prueba')
+        self.assertEqual(stock.stock, 6)
 
     @override_settings(DEBUG=True)
     def test_category_parent_labels_render_without_n_plus_one(self):
@@ -595,8 +751,11 @@ class PanelProductEditTests(TestCase):
             },
         )
 
-        self.assertRedirects(response, reverse('admin_productos'))
         product = Producto.objects.get(codigo='TEST-PANEL-STYLE-001')
+        self.assertRedirects(
+            response,
+            reverse('editar_producto', args=[product.pk]),
+        )
         self.assertEqual(product.estilo, first_style)
         self.assertEqual(product.tipo, first_type)
         self.assertEqual(product.calce, 'RECTO')
@@ -814,6 +973,332 @@ class PanelProductEditTests(TestCase):
         self.assertEqual(str(page.context['form']['talle'].value()), str(size.pk))
 
 
+class PosPaymentTests(TestCase):
+    def setUp(self):
+        self.admin = get_user_model().objects.create_user(
+            username='pos-payment-admin',
+            password='Test-Password-739!',
+            is_staff=True,
+        )
+        self.client.force_login(self.admin)
+        self.product = Producto.objects.create(
+            codigo='POS-PAYMENT-001',
+            nombre='Producto POS',
+            descripcion='Producto para probar el cobro.',
+            precio='125.00',
+        )
+        self.color = Color.objects.create(
+            nombre='Negro POS',
+            hex_code='#000000',
+        )
+        self.talle = Talle.objects.create(
+            nombre='Mediano POS',
+            abbreviation='M',
+        )
+        self.stock = ProductoStock.objects.create(
+            producto=self.product,
+            color=self.color,
+            talle=self.talle,
+            stock=5,
+        )
+
+    def test_pos_page_uses_cache_busted_payment_script(self):
+        response = self.client.get(reverse('pos_app'))
+
+        self.assertEqual(response.status_code, 200)
+        self.assertRegex(
+            response.content.decode(),
+            r'pos\.[a-f0-9]+\.js\?v=20261213-qr-v1',
+        )
+        self.assertContains(response, 'https://sdk.mercadopago.com/js/v2')
+        self.assertContains(response, 'id="pos-card-payment-brick"')
+        self.assertContains(response, 'id="modal-qr-payment"')
+        self.assertContains(response, 'QR Mercado Pago')
+
+    def _payload(self, medio='EFECTIVO', recibido='0'):
+        return {
+            'items': [{
+                'producto_id': self.product.pk,
+                'color_id': self.color.pk,
+                'talle_id': self.talle.pk,
+                'cantidad': 1,
+                'precio_unitario': '125.00',
+            }],
+            'tipo_comprobante': 'TICKET',
+            'medio_pago': medio,
+            'descuento': '0',
+            'recibido': recibido,
+            'estado': 'COBRADA',
+        }
+
+    def test_pos_rejects_sale_when_received_amount_is_below_total(self):
+        response = self.client.post(
+            reverse('pos_api_ventas'),
+            data=json.dumps(self._payload(recibido='0')),
+            content_type='application/json',
+        )
+
+        self.assertEqual(response.status_code, 400)
+        self.assertIn('monto recibido', response.json()['error'])
+        self.assertFalse(Venta.objects.exists())
+        self.stock.refresh_from_db()
+        self.assertEqual(self.stock.stock, 5)
+
+    def test_pos_rejects_direct_debit_and_credit_card_sales(self):
+        for medio in ('DEBITO', 'CREDITO', 'QR'):
+            with self.subTest(medio=medio):
+                response = self.client.post(
+                    reverse('pos_api_ventas'),
+                    data=json.dumps(self._payload(medio=medio, recibido='125.00')),
+                    content_type='application/json',
+                )
+
+                self.assertEqual(response.status_code, 400)
+                self.assertIn('formulario', response.json()['error'])
+        self.assertFalse(Venta.objects.exists())
+        self.stock.refresh_from_db()
+        self.assertEqual(self.stock.stock, 5)
+
+    def test_pos_sale_records_the_selected_manual_payment_method(self):
+        response = self.client.post(
+            reverse('pos_api_ventas'),
+            data=json.dumps(self._payload(medio='TRANSFERENCIA', recibido='125.00')),
+            content_type='application/json',
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()['venta']['medio_pago'], 'TRANSFERENCIA')
+        self.assertEqual(
+            response.json()['venta']['medio_pago_display'],
+            'Transferencia',
+        )
+        venta = Venta.objects.get()
+        self.assertEqual(venta.medio_pago, 'TRANSFERENCIA')
+        self.assertEqual(venta.pagos.get().medio_pago, 'TRANSFERENCIA')
+        self.assertEqual(MovimientoCaja.objects.get().medio_pago, 'TRANSFERENCIA')
+
+    @override_settings(MERCADO_PAGO_ACCESS_TOKEN='test-access-token')
+    @patch('custom_admin.pos_views.MercadoPagoService')
+    def test_pos_card_brick_approved_payment_registers_sale(
+        self,
+        mercado_pago_service,
+    ):
+        mercado_pago_service.return_value.procesar_pago_tarjeta.return_value = {
+            'status': 'approved',
+            'status_detail': 'accredited',
+            'payment_type_id': 'credit_card',
+        }
+        payload = self._payload(medio='CREDITO', recibido='125.00')
+        payload['card_payment'] = {
+            'token': 'mock-card-token',
+            'payment_method_id': 'visa',
+            'issuer_id': '123',
+            'installments': 1,
+            'transaction_amount': 125.0,
+            'payer': {'email': 'buyer@example.com'},
+        }
+
+        response = self.client.post(
+            reverse('pos_api_mp_tarjeta'),
+            data=json.dumps(payload),
+            content_type='application/json',
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()['venta']['medio_pago'], 'CREDITO')
+        self.assertEqual(response.json()['recibido'], 125.0)
+        payment_data = (
+            mercado_pago_service.return_value.procesar_pago_tarjeta.call_args.args[0]
+        )
+        self.assertEqual(payment_data['transaction_amount'], 125.0)
+        self.assertEqual(payment_data['token'], 'mock-card-token')
+        venta = Venta.objects.get()
+        self.assertEqual(venta.pagos.get().medio_pago, 'CREDITO')
+        self.assertEqual(MovimientoCaja.objects.get().medio_pago, 'CREDITO')
+        self.stock.refresh_from_db()
+        self.assertEqual(self.stock.stock, 4)
+
+    @override_settings(MERCADO_PAGO_ACCESS_TOKEN='test-access-token')
+    @patch('custom_admin.pos_views.MercadoPagoService')
+    def test_pos_card_brick_rejected_payment_does_not_register_sale(
+        self,
+        mercado_pago_service,
+    ):
+        mercado_pago_service.return_value.procesar_pago_tarjeta.return_value = {
+            'status': 'rejected',
+            'status_detail': 'cc_rejected_other_reason',
+            'payment_type_id': 'debit_card',
+        }
+        payload = self._payload(medio='DEBITO', recibido='125.00')
+        payload['card_payment'] = {
+            'token': 'mock-card-token',
+            'payment_method_id': 'visa',
+            'installments': 1,
+            'transaction_amount': 125.0,
+            'payer': {'email': 'buyer@example.com'},
+        }
+
+        response = self.client.post(
+            reverse('pos_api_mp_tarjeta'),
+            data=json.dumps(payload),
+            content_type='application/json',
+        )
+
+        self.assertEqual(response.status_code, 400)
+        self.assertFalse(Venta.objects.exists())
+        self.stock.refresh_from_db()
+        self.assertEqual(self.stock.stock, 5)
+
+    @override_settings(
+        MERCADO_PAGO_ACCESS_TOKEN='test-access-token',
+        MERCADO_PAGO_POS_ID='POS001',
+    )
+    @patch('custom_admin.pos_views.MercadoPagoService')
+    def test_qr_sale_is_created_only_after_matching_payment_is_approved(
+        self,
+        mercado_pago_service,
+    ):
+        mercado_pago_service.return_value.crear_qr_pos.return_value = {
+            'qr_data': 'mercado-pago-qr-payload',
+            'in_store_order_id': 'mock-order-id',
+        }
+        mercado_pago_service.return_value.buscar_pagos_qr.return_value = {
+            'results': [],
+        }
+        payload = self._payload(medio='QR', recibido='125.00')
+
+        response = self.client.post(
+            reverse('pos_api_mp_qr'),
+            data=json.dumps(payload),
+            content_type='application/json',
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertTrue(response.json()['qr_image'].startswith('data:image/png;base64,'))
+        self.assertFalse(Venta.objects.exists())
+        self.stock.refresh_from_db()
+        self.assertEqual(self.stock.stock, 5)
+        external_reference = response.json()['external_reference']
+
+        confirmation_payload = {'external_reference': external_reference}
+        response = self.client.post(
+            reverse('pos_api_mp_qr_confirmar'),
+            data=json.dumps(confirmation_payload),
+            content_type='application/json',
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertTrue(response.json()['pending'])
+        self.assertFalse(Venta.objects.exists())
+
+        mercado_pago_service.return_value.buscar_pagos_qr.return_value = {
+            'results': [{
+                'external_reference': external_reference,
+                'transaction_amount': 125.0,
+                'currency_id': 'ARS',
+                'status': 'approved',
+            }],
+        }
+        response = self.client.post(
+            reverse('pos_api_mp_qr_confirmar'),
+            data=json.dumps(confirmation_payload),
+            content_type='application/json',
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertTrue(response.json()['paid'])
+        venta = Venta.objects.get()
+        self.assertEqual(venta.medio_pago, 'QR')
+        self.assertEqual(venta.pagos.get().medio_pago, 'QR')
+        self.assertEqual(MovimientoCaja.objects.get().medio_pago, 'QR')
+        self.stock.refresh_from_db()
+        self.assertEqual(self.stock.stock, 4)
+        repeat_confirmation = self.client.post(
+            reverse('pos_api_mp_qr_confirmar'),
+            data=json.dumps(confirmation_payload),
+            content_type='application/json',
+        )
+        self.assertEqual(repeat_confirmation.status_code, 200)
+        self.assertTrue(repeat_confirmation.json()['paid'])
+        self.assertEqual(Venta.objects.count(), 1)
+        self.stock.refresh_from_db()
+        self.assertEqual(self.stock.stock, 4)
+
+    def test_pos_cash_sale_returns_change_from_received_amount(self):
+        response = self.client.post(
+            reverse('pos_api_ventas'),
+            data=json.dumps(self._payload(medio='EFECTIVO', recibido='150.00')),
+            content_type='application/json',
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()['recibido'], 150.0)
+        self.assertEqual(response.json()['vuelto'], 25.0)
+
+    @override_settings(MERCADO_PAGO_ACCESS_TOKEN='test-access-token')
+    @patch('custom_admin.pos_views.MercadoPagoService')
+    def test_mercado_pago_checkout_registers_sale_only_after_approval(
+        self,
+        mercado_pago_service,
+    ):
+        mercado_pago_service.return_value.crear_preferencia_pos.return_value = {
+            'init_point': 'https://mercadopago.example/checkout',
+        }
+        response = self.client.post(
+            reverse('pos_api_mp_preferencia'),
+            data=json.dumps(self._payload(medio='MP', recibido='125.00')),
+            content_type='application/json',
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(
+            response.json()['init_point'],
+            'https://mercadopago.example/checkout',
+        )
+        self.assertFalse(Venta.objects.exists())
+        external_reference = response.json()['external_reference']
+        preference_args = (
+            mercado_pago_service.return_value.crear_preferencia_pos.call_args.args
+        )
+        self.assertEqual(preference_args[0], Decimal('125.00'))
+        self.assertIn('Producto POS', preference_args[2])
+        self.assertIn(external_reference, preference_args[3])
+        mercado_pago_service.return_value.obtener_pago.return_value = {
+            'status': 'approved',
+            'external_reference': external_reference,
+            'transaction_amount': 125.0,
+            'currency_id': 'ARS',
+        }
+
+        confirmation = {
+            'external_reference': external_reference,
+            'payment_id': '123456789',
+            'status': 'approved',
+        }
+        response = self.client.post(
+            reverse('pos_api_mp_confirmar'),
+            data=json.dumps(confirmation),
+            content_type='application/json',
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertTrue(response.json()['paid'])
+        venta = Venta.objects.get()
+        self.assertEqual(venta.medio_pago, 'MP')
+        self.assertEqual(venta.pagos.get().medio_pago, 'MP')
+        self.assertEqual(MovimientoCaja.objects.get().medio_pago, 'MP')
+        self.stock.refresh_from_db()
+        self.assertEqual(self.stock.stock, 4)
+
+        self.client.post(
+            reverse('pos_api_mp_confirmar'),
+            data=json.dumps(confirmation),
+            content_type='application/json',
+        )
+        self.assertEqual(Venta.objects.count(), 1)
+        self.stock.refresh_from_db()
+        self.assertEqual(self.stock.stock, 4)
+
+
 class PanelReceiveStockModificationTests(TestCase):
     def setUp(self):
         self.admin = get_user_model().objects.create_user(
@@ -864,6 +1349,9 @@ class PanelReceiveStockModificationTests(TestCase):
         self.assertContains(page, 'name="marca"')
         self.assertContains(page, 'id="btn-quick-add-calce"')
         self.assertContains(page, 'id="btn-quick-add-marca"')
+        self.assertContains(page, 'data-duplicate-warning-for="quick-color-nombre"')
+        self.assertContains(page, 'data-duplicate-warning-for="quick-talle-abbr"')
+        self.assertContains(page, 'data-duplicate-warning-for="quick-talle-nombre"')
         self.assertContains(page, self.modify_url)
 
     def test_quick_add_calce_is_reusable_in_stock_form_and_product_updates(self):
@@ -895,20 +1383,116 @@ class PanelReceiveStockModificationTests(TestCase):
         self.assertEqual(self.producto.calce, 'Bootcut')
         self.assertTrue(Calce.objects.filter(nombre='Bootcut').exists())
 
-    def test_quick_add_brand_creates_or_reuses_brand(self):
+    def test_quick_add_brand_rejects_case_insensitive_duplicate(self):
         url = reverse('api_agregar_marca_recepcion')
         response = self.client.post(url, {'nombre': 'Marca rápida'})
 
         self.assertEqual(response.status_code, 200)
         data = response.json()
         self.assertTrue(data['success'], data)
-        marca_id = data['id']
+        self.assertEqual(data['nombre'], 'Marca rápida')
 
         response = self.client.post(url, {'nombre': 'marca rápida'})
 
-        self.assertEqual(response.status_code, 200)
-        self.assertEqual(response.json()['id'], marca_id)
+        self.assertEqual(response.status_code, 409)
+        self.assertFalse(response.json()['success'])
+        self.assertIn('Ya existe', response.json()['error'])
         self.assertEqual(Marca.objects.filter(nombre__iexact='Marca rápida').count(), 1)
+
+    def test_quick_add_rejects_names_with_or_without_accents(self):
+        response = self.client.post(
+            reverse('api_agregar_tipo'),
+            {'nombre': 'algodón pima'},
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()['nombre'], 'Algodón pima')
+
+        response = self.client.post(
+            reverse('api_agregar_tipo'),
+            {'nombre': 'ALGODON PIMA'},
+        )
+
+        self.assertEqual(response.status_code, 409)
+        self.assertIn('Ya existe', response.json()['error'])
+        self.assertEqual(Tipo.objects.filter(nombre__icontains='algodón pima').count(), 1)
+
+        response = self.client.post(
+            reverse('api_agregar_marca_recepcion'),
+            {'nombre': 'Café'},
+        )
+        self.assertEqual(response.status_code, 200)
+
+        response = self.client.post(
+            reverse('api_agregar_marca_recepcion'),
+            {'nombre': 'Cafe\u0301'},
+        )
+        self.assertEqual(response.status_code, 409)
+
+        response = self.client.post(
+            reverse('api_agregar_tipo'),
+            {'nombre': 'Año'},
+        )
+        self.assertEqual(response.status_code, 200)
+
+        response = self.client.post(
+            reverse('api_agregar_tipo'),
+            {'nombre': 'Ano'},
+        )
+        self.assertEqual(response.status_code, 200)
+
+    def test_quick_add_catalog_fields_capitalize_and_reject_duplicates(self):
+        test_cases = (
+            (
+                'api_agregar_color',
+                {'nombre': 'azul nuevo', 'hex_code': '#0000FF'},
+                'nombre',
+                'Azul nuevo',
+            ),
+            (
+                'api_agregar_calce',
+                {'nombre': 'bootcut nuevo'},
+                'nombre',
+                'Bootcut nuevo',
+            ),
+            (
+                'api_agregar_estilo',
+                {'nombre': 'corte nuevo'},
+                'nombre',
+                'Corte nuevo',
+            ),
+            (
+                'api_agregar_tipo',
+                {'nombre': 'tela nueva'},
+                'nombre',
+                'Tela nueva',
+            ),
+            (
+                'api_agregar_talle',
+                {'abbreviation': 'xxt', 'nombre': 'extra talle'},
+                'nombre_completo',
+                'Extra talle',
+            ),
+        )
+
+        for endpoint_name, payload, response_field, expected_name in test_cases:
+            with self.subTest(endpoint=endpoint_name):
+                response = self.client.post(reverse(endpoint_name), payload)
+
+                self.assertEqual(response.status_code, 200, response.json())
+                self.assertEqual(response.json()[response_field], expected_name)
+
+                duplicate_response = self.client.post(
+                    reverse(endpoint_name),
+                    {
+                        **payload,
+                        'nombre': payload.get('nombre', '').upper(),
+                        'abbreviation': payload.get('abbreviation', '').lower(),
+                    },
+                )
+
+                self.assertEqual(duplicate_response.status_code, 409)
+                self.assertIn('Ya existe', duplicate_response.json()['error'])
 
     def test_modify_updates_brand_without_creating_brand_or_changing_stock(self):
         marcas_iniciales = Marca.objects.count()
@@ -1040,6 +1624,269 @@ class CatalogSyncTests(TestCase):
             if line.startswith(f'P|{product.pk}|')
         )
         self.assertEqual(product_line.split('|')[-1], 'SEMICHUPIN')
+
+    def test_catalog_snapshot_includes_managed_calces(self):
+        calce = Calce.objects.create(nombre='Calce de prueba')
+
+        response = self.client.get(
+            reverse('api_sync_catalogo'),
+            HTTP_X_SYNC_TOKEN='test-sync-token',
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertIn(
+            f'A|{calce.pk}|Calce de prueba',
+            response.content.decode().splitlines(),
+        )
+
+    def test_native_catalog_create_is_token_protected_and_idempotent(self):
+        url = reverse('api_sync_catalogo_create')
+        payload = json.dumps({'tipo': 'calce', 'nombre': 'Calce nativo'})
+        unauthorized = self.client.post(url, payload, content_type='application/json')
+        self.assertEqual(unauthorized.status_code, 401)
+
+        response = self.client.post(
+            url,
+            payload,
+            content_type='application/json',
+            HTTP_X_SYNC_TOKEN='test-sync-token',
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertTrue(response.content.decode().startswith('OK|'))
+        self.assertEqual(Calce.objects.filter(nombre='Calce nativo').count(), 1)
+
+        repeated = self.client.post(
+            url,
+            json.dumps({'tipo': 'calce', 'nombre': 'CALCE NATIVO'}),
+            content_type='application/json',
+            HTTP_X_SYNC_TOKEN='test-sync-token',
+        )
+        self.assertEqual(repeated.status_code, 200)
+        self.assertTrue(repeated.content.decode().endswith('|EXISTS\n'))
+        self.assertEqual(Calce.objects.filter(nombre__iexact='Calce nativo').count(), 1)
+
+
+@override_settings(SYNC_API_TOKEN='test-sync-token')
+class NativePosSyncAccountTests(TestCase):
+    def setUp(self):
+        self.product = Producto.objects.create(
+            codigo='NATIVE-CTA-001',
+            nombre='Producto de cuenta corriente',
+            descripcion='Producto para probar el POS nativo.',
+            precio='125.00',
+        )
+        self.color = Color.objects.create(nombre='Negro nativo', hex_code='#000000')
+        self.talle = Talle.objects.create(nombre='Mediano nativo', abbreviation='M')
+        self.stock = ProductoStock.objects.create(
+            producto=self.product,
+            color=self.color,
+            talle=self.talle,
+            stock=3,
+        )
+        self.cliente = Cliente.objects.create(
+            nombre='Cliente',
+            apellidos='Nativo',
+            email='native-pos-account@example.com',
+        )
+
+    def _payload(self, *, cliente_id):
+        return {
+            'ventas': [{
+                'external_id': '865e2746-8f5e-46c2-9d8b-393ed44ae8c1',
+                'numero': 'NATIVE-CTA-0001',
+                'tipo_comprobante': 'TICKET',
+                'medio_pago': 'CTA_CTE',
+                'estado': 'COBRADA',
+                'cliente_id': cliente_id,
+                'items': [{
+                    'producto_id': self.product.pk,
+                    'color_id': self.color.pk,
+                    'talle_id': self.talle.pk,
+                    'cantidad': 1,
+                    'precio_unitario': '125.00',
+                }],
+            }],
+        }
+
+    def test_native_account_sale_sync_creates_customer_ledger_charge(self):
+        response = self.client.post(
+            reverse('api_sync_pos'),
+            data=json.dumps(self._payload(cliente_id=self.cliente.pk)),
+            content_type='application/json',
+            HTTP_X_SYNC_TOKEN='test-sync-token',
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()['errores'], [])
+        movement = MovimientoCuentaCorriente.objects.get(cliente=self.cliente)
+        self.assertEqual(movement.tipo, 'CARGO')
+        self.assertEqual(movement.monto, Decimal('125.00'))
+        self.assertEqual(movement.venta.cliente, self.cliente)
+
+    def test_native_account_sale_without_customer_is_rejected(self):
+        response = self.client.post(
+            reverse('api_sync_pos'),
+            data=json.dumps(self._payload(cliente_id=None)),
+            content_type='application/json',
+            HTTP_X_SYNC_TOKEN='test-sync-token',
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertIn('cliente', response.json()['errores'][0]['error'].lower())
+        self.assertFalse(Venta.objects.exists())
+        self.assertFalse(MovimientoCuentaCorriente.objects.exists())
+
+    def test_native_account_movements_sync_idempotently_for_all_ledgers(self):
+        vendedor, _ = Vendedor.objects.get_or_create(nombre='Vendedor nativo')
+        proveedor, _ = Proveedor.objects.get_or_create(nombre='Proveedor nativo')
+        payload = {
+            'cuentas': [
+                {
+                    'external_id': 'a15e2746-8f5e-46c2-9d8b-393ed44ae8c1',
+                    'entidad_tipo': 'cliente',
+                    'entidad_nombre': 'Nativo, Cliente',
+                    'tipo': 'PAGO',
+                    'concepto': 'Pago de cuenta corriente',
+                    'monto': '50.00',
+                    'fecha': timezone.now().isoformat(),
+                },
+                {
+                    'external_id': 'a25e2746-8f5e-46c2-9d8b-393ed44ae8c1',
+                    'entidad_tipo': 'vendedor',
+                    'entidad_nombre': vendedor.nombre,
+                    'tipo': 'PAGO',
+                    'concepto': 'Adelanto de vendedor',
+                    'monto': '30.00',
+                    'fecha': timezone.now().isoformat(),
+                },
+                {
+                    'external_id': 'a35e2746-8f5e-46c2-9d8b-393ed44ae8c1',
+                    'entidad_tipo': 'proveedor',
+                    'entidad_nombre': proveedor.nombre,
+                    'tipo': 'PAGO',
+                    'concepto': 'Pago a proveedor',
+                    'monto': '20.00',
+                    'fecha': timezone.now().isoformat(),
+                },
+            ],
+        }
+        url = reverse('api_sync_pos') + '?format=txt'
+
+        first = self.client.post(
+            url,
+            data=json.dumps(payload),
+            content_type='application/json',
+            HTTP_X_SYNC_TOKEN='test-sync-token',
+        )
+        first_text = first.content.decode()
+        self.assertEqual(first.status_code, 200)
+        self.assertNotIn('FAIL ', first_text)
+        self.assertIn('OK a15e2746-8f5e-46c2-9d8b-393ed44ae8c1', first_text)
+        self.assertIn('OK a25e2746-8f5e-46c2-9d8b-393ed44ae8c1', first_text)
+        self.assertIn('OK a35e2746-8f5e-46c2-9d8b-393ed44ae8c1', first_text)
+        self.assertEqual(MovimientoCuentaCorriente.objects.filter(external_id='a15e2746-8f5e-46c2-9d8b-393ed44ae8c1').count(), 1)
+        self.assertEqual(
+            MovimientoVendedor.objects.get(external_id='a25e2746-8f5e-46c2-9d8b-393ed44ae8c1').monto,
+            Decimal('-30.00'),
+        )
+        self.assertEqual(MovimientoProveedor.objects.filter(external_id='a35e2746-8f5e-46c2-9d8b-393ed44ae8c1').count(), 1)
+
+        repeated = self.client.post(
+            url,
+            data=json.dumps(payload),
+            content_type='application/json',
+            HTTP_X_SYNC_TOKEN='test-sync-token',
+        )
+        self.assertEqual(repeated.status_code, 200)
+        self.assertEqual(MovimientoCuentaCorriente.objects.filter(cliente=self.cliente, tipo='PAGO').count(), 1)
+        self.assertEqual(MovimientoVendedor.objects.filter(vendedor=vendedor).count(), 1)
+        self.assertEqual(MovimientoProveedor.objects.filter(proveedor=proveedor).count(), 1)
+
+    def test_native_product_sync_creates_product_and_initial_variant_idempotently(self):
+        Marca.objects.get_or_create(nombre='Marca nativa')
+        corte, _ = Estilo.objects.get_or_create(nombre='Corte nativo')
+        tipo, _ = Tipo.objects.get_or_create(nombre='Tela nativa')
+        color, _ = Color.objects.get_or_create(nombre='Azul nativo')
+        talle = self.talle
+        url = reverse('api_sync_pos') + '?format=txt'
+        payload = {
+            'productos': [{
+                'external_id': 'a65e2746-8f5e-46c2-9d8b-393ed44ae8c1',
+                'codigo': 'NATIVE-NEW-001',
+                'nombre': 'Nuevo producto nativo',
+                'descripcion': 'Producto creado desde el ejecutable.',
+                'precio': '245.50',
+                'costo_actual': '120.25',
+                'marca': 'Marca nativa',
+                'calce': 'RECTO',
+                'corte': corte.nombre,
+                'tipo': tipo.nombre,
+                'color': color.nombre,
+                'talle': talle.abbreviation,
+                'stock': 7,
+            }],
+        }
+
+        first = self.client.post(
+            url,
+            data=json.dumps(payload),
+            content_type='application/json',
+            HTTP_X_SYNC_TOKEN='test-sync-token',
+        )
+        self.assertEqual(first.status_code, 200)
+        self.assertIn('OK a65e2746-8f5e-46c2-9d8b-393ed44ae8c1', first.content.decode())
+
+        repeated = self.client.post(
+            url,
+            data=json.dumps(payload),
+            content_type='application/json',
+            HTTP_X_SYNC_TOKEN='test-sync-token',
+        )
+        self.assertEqual(repeated.status_code, 200)
+        self.assertIn('OK a65e2746-8f5e-46c2-9d8b-393ed44ae8c1', repeated.content.decode())
+        self.assertEqual(Producto.objects.filter(codigo='NATIVE-NEW-001').count(), 1)
+        self.assertEqual(
+            ProductoStock.objects.get(
+                producto__codigo='NATIVE-NEW-001',
+                color=color,
+                talle=talle,
+            ).stock,
+            7,
+        )
+
+        sale = self.client.post(
+            url,
+            data=json.dumps({
+                'ventas': [{
+                    'external_id': 'b75e2746-8f5e-46c2-9d8b-393ed44ae8c1',
+                    'numero': 'NATIVE-NEW-SALE-001',
+                    'tipo_comprobante': 'TICKET',
+                    'medio_pago': 'EFECTIVO',
+                    'estado': 'COBRADA',
+                    'items': [{
+                        'producto_id': 999999,
+                        'color_id': 999999,
+                        'talle_id': 999999,
+                        'codigo': 'NATIVE-NEW-001',
+                        'color': color.nombre,
+                        'talle': talle.abbreviation,
+                        'cantidad': 1,
+                        'precio_unitario': '245.50',
+                    }],
+                }],
+            }),
+            content_type='application/json',
+            HTTP_X_SYNC_TOKEN='test-sync-token',
+        )
+        self.assertIn('OK b75e2746-8f5e-46c2-9d8b-393ed44ae8c1', sale.content.decode())
+        self.assertEqual(
+            ProductoStock.objects.get(
+                producto__codigo='NATIVE-NEW-001',
+                color=color,
+                talle=talle,
+            ).stock,
+            6,
+        )
 
 
 class PanelDashboardMetricsTests(TestCase):

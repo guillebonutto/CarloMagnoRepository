@@ -26,6 +26,7 @@
 #include <functional>
 #include <memory>
 #include <numeric>
+#include <unordered_map>
 #include "sqlite3.h"
 
 #pragma comment(lib, "winhttp.lib")
@@ -137,6 +138,11 @@ struct MovimientoStockRow {
     int delta = 0;
 };
 
+struct CatalogRow {
+    int id = 0;
+    std::wstring nombre, detalle, estado;
+};
+
 static sqlite3* g_db = nullptr;
 static std::wstring g_dbPath;
 static bool g_hasCosto = false;
@@ -159,10 +165,25 @@ static std::vector<RubroCajaRow> g_rubrosCaja;
 static std::vector<PromocionRow> g_promociones;
 static std::vector<CompraVentaRow> g_compraVenta;
 static std::vector<MovimientoStockRow> g_movimientosStock;
+static std::vector<CatalogRow> g_catalogRows;
+static int g_catalogKind = 0;
+static std::wstring g_catalogMessage;
+static std::vector<std::vector<std::wstring>> g_auxRows;
+static std::vector<sqlite3_int64> g_auxIds;
+static std::vector<sqlite3_int64> g_auxCashMovementIds;
+static std::vector<sqlite3_int64> g_auxSaleIds;
+static std::vector<std::string> g_auxExternalIds;
+static std::wstring g_auxMessage;
+static int g_auxKind = 0;
+static int g_auxSelectedRow = -1;
+static std::wstring g_auxSearch;
+static std::wstring g_auxDateFrom;
+static std::wstring g_auxDateTo;
 static bool g_modulosOpen = false;
 static bool g_moduleFormOpen = false;
 static int g_moduleFormAction = 0;
-static std::wstring g_moduleFormValues[5];
+static std::wstring g_moduleFormValues[12];
+static std::wstring g_moduleFormError;
 static bool g_ventaActiva = false; // En 0 mi sistema inicia desactivada hasta presionar &NUEVA
 static bool g_inventoryOpen = false;
 static int g_inventorySelected = 0, g_inventoryScroll = 0;
@@ -191,7 +212,8 @@ static int g_selectedStock = 0;
 static int g_selectedVendedor = 0;
 static int g_activeTab = 0;
 static double g_descuento = 0;
-static std::string g_pago = "CREDITO";
+static std::string g_pago = "EFECTIVO";
+static std::wstring g_editRecibido = L"0";
 static std::string g_tipo = "FACTURA_B";
 static int g_clienteId = 0;
 
@@ -201,6 +223,12 @@ static bool g_syncing = false, g_syncOk = true;
 static std::wstring g_lastSyncText = L"Sin sincronizar aún";
 
 static HWND g_hwnd = nullptr;
+static HWND g_mainHwnd = nullptr;
+static HWND g_moduleFormOwner = nullptr;
+static int g_selectedProviderId = 0;
+static int g_selectedAdminClientId = 0;
+static int g_moduleOrderProviderId = 0;
+static std::unordered_map<HWND, int> g_moduleWindowTabs;
 static std::wstring g_toastText;
 static int g_toastKind = 0;
 static ULONGLONG g_toastUntil = 0;
@@ -209,6 +237,8 @@ static void PushState();
 static void Notify(const std::string& text, const char* kind = "");
 static void RefreshData();
 static void IntentarSincronizar(bool silencioso);
+static void OpenModuleWindow(int tab);
+static LRESULT CALLBACK ModuleWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp);
 
 /* ==================== Utilidades ==================== */
 
@@ -285,6 +315,15 @@ static std::wstring FormatMoney(double v) {
     for (int i = (int)whole.size() - 3; i > 0; i -= 3) whole.insert((size_t)i, ".");
     std::string out = std::string(neg ? "-$" : "$") + whole + "," + cents;
     return ToWide(out.c_str());
+}
+
+static bool ParseAmount(const std::wstring& text, double& value) {
+    std::wstring normalized = text;
+    std::replace(normalized.begin(), normalized.end(), L',', L'.');
+    wchar_t* end = nullptr;
+    value = std::wcstod(normalized.c_str(), &end);
+    return !normalized.empty() && end != normalized.c_str() && *end == L'\0' &&
+        std::isfinite(value) && value >= 0;
 }
 
 /* ==================== Configuración y base ==================== */
@@ -440,7 +479,8 @@ static bool EnsureSchema(std::string* err) {
         "cantidad INTEGER NOT NULL DEFAULT 1, precio_unitario NUMERIC(10,2) NOT NULL,"
         "costo_unitario_historico NUMERIC(10,2) NOT NULL DEFAULT 0, subtotal NUMERIC(12,2) NOT NULL);",
         "CREATE TABLE IF NOT EXISTS productos_ventapago (id INTEGER PRIMARY KEY AUTOINCREMENT, venta_id INTEGER NOT NULL,"
-        "medio_pago VARCHAR(20) NOT NULL DEFAULT 'EFECTIVO', monto NUMERIC(12,2) NOT NULL, fecha DATETIME NOT NULL);",
+        "medio_pago VARCHAR(20) NOT NULL DEFAULT 'EFECTIVO', monto NUMERIC(12,2) NOT NULL, "
+        "monto_recibido NUMERIC(12,2) NOT NULL DEFAULT 0, vuelto NUMERIC(12,2) NOT NULL DEFAULT 0, fecha DATETIME NOT NULL);",
         "CREATE TABLE IF NOT EXISTS productos_movimientocaja (id INTEGER PRIMARY KEY AUTOINCREMENT, external_id TEXT,"
         "tipo VARCHAR(10) NOT NULL, concepto VARCHAR(160) NOT NULL, monto NUMERIC(12,2) NOT NULL,"
         "medio_pago VARCHAR(20) NOT NULL DEFAULT 'EFECTIVO', venta_id INTEGER, fecha DATETIME NOT NULL);",
@@ -454,6 +494,7 @@ static bool EnsureSchema(std::string* err) {
         "created_at TEXT NOT NULL, synced_at TEXT);",
         "CREATE TABLE IF NOT EXISTS pos_sync_stock (id INTEGER PRIMARY KEY AUTOINCREMENT, queue_id INTEGER NOT NULL, stock_id INTEGER NOT NULL, cantidad INTEGER NOT NULL);",
         "CREATE TABLE IF NOT EXISTS pos_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);",
+        "CREATE TABLE IF NOT EXISTS pos_catalog_calce (id INTEGER PRIMARY KEY, nombre TEXT NOT NULL UNIQUE);",
         "CREATE TABLE IF NOT EXISTS productos_vendedor (id INTEGER PRIMARY KEY AUTOINCREMENT, nombre VARCHAR(100) NOT NULL, telefono VARCHAR(40) NOT NULL DEFAULT '', comision NUMERIC(5,2) NOT NULL DEFAULT 0, activo INTEGER NOT NULL DEFAULT 1);",
         "CREATE TABLE IF NOT EXISTS productos_proveedor (id INTEGER PRIMARY KEY AUTOINCREMENT, nombre VARCHAR(120) NOT NULL, cuit VARCHAR(25) NOT NULL DEFAULT '', telefono VARCHAR(40) NOT NULL DEFAULT '', email VARCHAR(100) NOT NULL DEFAULT '', saldo NUMERIC(12,2) NOT NULL DEFAULT 0);",
         "CREATE TABLE IF NOT EXISTS productos_pedidoproveedor (id INTEGER PRIMARY KEY AUTOINCREMENT, proveedor_id INTEGER NOT NULL, fecha DATETIME NOT NULL, estado VARCHAR(20) NOT NULL DEFAULT 'PENDIENTE', total NUMERIC(12,2) NOT NULL DEFAULT 0, notas VARCHAR(200) NOT NULL DEFAULT '');",
@@ -461,12 +502,35 @@ static bool EnsureSchema(std::string* err) {
         "CREATE TABLE IF NOT EXISTS productos_tarjeta (id INTEGER PRIMARY KEY AUTOINCREMENT, nombre VARCHAR(60) NOT NULL, cuotas INTEGER NOT NULL DEFAULT 1, recargo NUMERIC(5,2) NOT NULL DEFAULT 0, activo INTEGER NOT NULL DEFAULT 1);",
         "CREATE TABLE IF NOT EXISTS productos_rubrocaja (id INTEGER PRIMARY KEY AUTOINCREMENT, nombre VARCHAR(80) NOT NULL, tipo VARCHAR(10) NOT NULL DEFAULT 'EGRESO');",
         "CREATE TABLE IF NOT EXISTS productos_promocion (id INTEGER PRIMARY KEY AUTOINCREMENT, nombre VARCHAR(100) NOT NULL, descuento_pct NUMERIC(5,2) NOT NULL DEFAULT 0, activa INTEGER NOT NULL DEFAULT 1);",
-        "CREATE TABLE IF NOT EXISTS productos_movimientocuentacorriente (id INTEGER PRIMARY KEY AUTOINCREMENT, cliente_id INTEGER NOT NULL, fecha DATETIME NOT NULL, tipo VARCHAR(15) NOT NULL DEFAULT 'CARGO', concepto VARCHAR(160) NOT NULL, monto NUMERIC(12,2) NOT NULL);",
+        "CREATE TABLE IF NOT EXISTS productos_movimientovendedor (id INTEGER PRIMARY KEY AUTOINCREMENT, external_id TEXT UNIQUE, vendedor_id INTEGER NOT NULL, venta_id INTEGER, cash_movement_id INTEGER, fecha DATETIME NOT NULL, concepto VARCHAR(160) NOT NULL, monto NUMERIC(12,2) NOT NULL);",
+        "CREATE TABLE IF NOT EXISTS productos_movimientoproveedor (id INTEGER PRIMARY KEY AUTOINCREMENT, external_id TEXT UNIQUE, proveedor_id INTEGER NOT NULL, cash_movement_id INTEGER, fecha DATETIME NOT NULL, tipo VARCHAR(10) NOT NULL DEFAULT 'CARGO', concepto VARCHAR(160) NOT NULL, monto NUMERIC(12,2) NOT NULL);",
+        "CREATE TABLE IF NOT EXISTS productos_movimientocuentacorriente (id INTEGER PRIMARY KEY AUTOINCREMENT, external_id TEXT UNIQUE, cliente_id INTEGER NOT NULL, venta_id INTEGER, cash_movement_id INTEGER, fecha DATETIME NOT NULL, tipo VARCHAR(15) NOT NULL DEFAULT 'CARGO', concepto VARCHAR(160) NOT NULL, monto NUMERIC(12,2) NOT NULL);",
         "CREATE INDEX IF NOT EXISTS idx_venta_fecha ON productos_venta(fecha);",
         "CREATE INDEX IF NOT EXISTS idx_caja_fecha ON productos_movimientocaja(fecha);",
         "CREATE UNIQUE INDEX IF NOT EXISTS idx_movcaja_external_id ON productos_movimientocaja(external_id);",
     };
     for (const char* sql : ddl) if (!ExecSql(sql, err)) return false;
+    if (!ColumnExists("productos_ventapago", "monto_recibido") &&
+        !ExecSql("ALTER TABLE productos_ventapago ADD COLUMN monto_recibido NUMERIC(12,2) NOT NULL DEFAULT 0;", err)) return false;
+    if (!ColumnExists("productos_ventapago", "vuelto") &&
+        !ExecSql("ALTER TABLE productos_ventapago ADD COLUMN vuelto NUMERIC(12,2) NOT NULL DEFAULT 0;", err)) return false;
+    if (!ColumnExists("productos_movimientocuentacorriente", "venta_id") &&
+        !ExecSql("ALTER TABLE productos_movimientocuentacorriente ADD COLUMN venta_id INTEGER;", err)) return false;
+    if (!ColumnExists("productos_movimientocuentacorriente", "cash_movement_id") &&
+        !ExecSql("ALTER TABLE productos_movimientocuentacorriente ADD COLUMN cash_movement_id INTEGER;", err)) return false;
+    if (!ColumnExists("productos_movimientovendedor", "cash_movement_id") &&
+        !ExecSql("ALTER TABLE productos_movimientovendedor ADD COLUMN cash_movement_id INTEGER;", err)) return false;
+    if (!ColumnExists("productos_movimientoproveedor", "cash_movement_id") &&
+        !ExecSql("ALTER TABLE productos_movimientoproveedor ADD COLUMN cash_movement_id INTEGER;", err)) return false;
+    if (!ColumnExists("productos_movimientocuentacorriente", "external_id") &&
+        !ExecSql("ALTER TABLE productos_movimientocuentacorriente ADD COLUMN external_id TEXT;", err)) return false;
+    if (!ColumnExists("productos_movimientovendedor", "external_id") &&
+        !ExecSql("ALTER TABLE productos_movimientovendedor ADD COLUMN external_id TEXT;", err)) return false;
+    if (!ColumnExists("productos_movimientoproveedor", "external_id") &&
+        !ExecSql("ALTER TABLE productos_movimientoproveedor ADD COLUMN external_id TEXT;", err)) return false;
+    if (!ExecSql("CREATE UNIQUE INDEX IF NOT EXISTS idx_movctacte_external_id ON productos_movimientocuentacorriente(external_id);", err) ||
+        !ExecSql("CREATE UNIQUE INDEX IF NOT EXISTS idx_movvendedor_external_id ON productos_movimientovendedor(external_id);", err) ||
+        !ExecSql("CREATE UNIQUE INDEX IF NOT EXISTS idx_movproveedor_external_id ON productos_movimientoproveedor(external_id);", err)) return false;
     if (!ColumnExists("productos_movimientocaja", "external_id")) {
         if (!ExecSql("ALTER TABLE productos_movimientocaja ADD COLUMN external_id TEXT;", err)) return false;
         if (!ExecSql("CREATE UNIQUE INDEX IF NOT EXISTS idx_movcaja_external_id ON productos_movimientocaja(external_id);", err)) return false;
@@ -492,6 +556,172 @@ static int CountProducts() {
     int n = sqlite3_step(st) == SQLITE_ROW ? sqlite3_column_int(st, 0) : 0;
     sqlite3_finalize(st);
     return n;
+}
+
+static void RefreshCatalogData() {
+    static const char* queries[] = {
+        "SELECT id, nombre, hex_code, CASE WHEN esta_activo=1 THEN 'Activo' ELSE 'Inactivo' END "
+        "FROM productos_color ORDER BY \"order\", nombre;",
+        "SELECT id, nombre, abbreviation, CASE WHEN esta_activo=1 THEN 'Activo' ELSE 'Inactivo' END "
+        "FROM productos_talle ORDER BY \"order\", nombre;",
+        "SELECT id, nombre, 'Orden ' || \"order\", CASE WHEN esta_activo=1 THEN 'Activo' ELSE 'Inactivo' END "
+        "FROM productos_estilo ORDER BY \"order\", nombre;",
+        "SELECT id, nombre, 'Orden ' || \"order\", CASE WHEN esta_activo=1 THEN 'Activo' ELSE 'Inactivo' END "
+        "FROM productos_tipo ORDER BY \"order\", nombre;",
+        nullptr,
+        "SELECT id, nombre, website, 'Registrada' FROM productos_marca ORDER BY nombre;",
+        "SELECT id, nombre, 'Descuento: ' || descuento || '%', 'Activa' "
+        "FROM productos_grupocliente ORDER BY nombre;",
+        "SELECT c.id, c.nombre, c.descripcion, COALESCE(p.nombre, 'Principal') "
+        "FROM productos_categoria c LEFT JOIN productos_categoria p ON p.id=c.parent_id ORDER BY c.nombre;"
+    };
+    g_catalogRows.clear();
+    g_catalogMessage.clear();
+    if (!g_db) return;
+
+    std::string sql;
+    if (g_catalogKind == 4) {
+        sql = "SELECT id, nombre, '', 'Disponible' FROM pos_catalog_calce "
+              "UNION ALL SELECT 0, TRIM(calce), COUNT(*), 'En uso' FROM productos_producto "
+              "WHERE TRIM(COALESCE(calce,''))!='' AND NOT EXISTS ("
+              "SELECT 1 FROM pos_catalog_calce WHERE nombre=TRIM(productos_producto.calce) COLLATE NOCASE) "
+              "GROUP BY TRIM(calce) ORDER BY 2;";
+    } else if (g_catalogKind >= 0 && g_catalogKind < (int)(sizeof(queries) / sizeof(queries[0]))) {
+        sql = queries[g_catalogKind];
+    } else {
+        g_catalogMessage = L"Sección de catálogo desconocida.";
+        return;
+    }
+
+    sqlite3_stmt* st = nullptr;
+    if (sqlite3_prepare_v2(g_db, sql.c_str(), -1, &st, nullptr) != SQLITE_OK) {
+        g_catalogMessage = ToWide(sqlite3_errmsg(g_db));
+        return;
+    }
+    while (sqlite3_step(st) == SQLITE_ROW) {
+        CatalogRow row;
+        row.id = sqlite3_column_int(st, 0);
+        row.nombre = ToWide(SqlCol(st, 1).c_str());
+        row.detalle = ToWide(SqlCol(st, 2).c_str());
+        row.estado = ToWide(SqlCol(st, 3).c_str());
+        g_catalogRows.push_back(std::move(row));
+    }
+    sqlite3_finalize(st);
+}
+
+static void RefreshAuxiliaryData() {
+    static const char* queries[] = {
+        "SELECT COALESCE(c.apellidos,'') || ', ' || COALESCE(c.nombre,''), m.fecha, m.tipo, m.concepto, "
+        "CASE WHEN m.tipo='PAGO' THEN -m.monto ELSE m.monto END, "
+        "(SELECT COALESCE(SUM(CASE WHEN m2.tipo='PAGO' THEN -m2.monto ELSE m2.monto END),0) "
+        "FROM productos_movimientocuentacorriente m2 WHERE m2.cliente_id=m.cliente_id), "
+        "m.id, COALESCE(m.cash_movement_id,0), COALESCE(m.venta_id,0), COALESCE(m.external_id,'') "
+        "FROM productos_movimientocuentacorriente m LEFT JOIN productos_cliente c ON c.id=m.cliente_id "
+        "WHERE COALESCE(c.apellidos,'') || ' ' || COALESCE(c.nombre,'') LIKE ? COLLATE NOCASE "
+        "ORDER BY m.id DESC LIMIT 300;",
+        "SELECT v.nombre, m.fecha, CASE WHEN m.monto<0 THEN 'PAGO / ADELANTO' ELSE 'CARGO' END, m.monto, "
+        "(SELECT COALESCE(SUM(m2.monto),0) FROM productos_movimientovendedor m2 WHERE m2.vendedor_id=m.vendedor_id), "
+        "m.id, COALESCE(m.cash_movement_id,0), COALESCE(m.venta_id,0), COALESCE(m.external_id,'') "
+        "FROM productos_movimientovendedor m LEFT JOIN productos_vendedor v ON v.id=m.vendedor_id "
+        "WHERE COALESCE(v.nombre,'') LIKE ? COLLATE NOCASE ORDER BY m.id DESC LIMIT 300;",
+        "SELECT p.nombre, m.fecha, m.tipo, m.concepto, "
+        "CASE WHEN m.tipo='PAGO' THEN -m.monto ELSE m.monto END, "
+        "(SELECT COALESCE(SUM(CASE WHEN m2.tipo='PAGO' THEN -m2.monto ELSE m2.monto END),0) "
+        "FROM productos_movimientoproveedor m2 WHERE m2.proveedor_id=m.proveedor_id), "
+        "m.id, COALESCE(m.cash_movement_id,0), 0, COALESCE(m.external_id,'') "
+        "FROM productos_movimientoproveedor m LEFT JOIN productos_proveedor p ON p.id=m.proveedor_id "
+        "WHERE COALESCE(p.nombre,'') LIKE ? COLLATE NOCASE ORDER BY m.id DESC LIMIT 300;",
+        "SELECT v.numero, p.medio_pago, p.fecha, p.monto, p.id, 0, 0, '' FROM productos_ventapago p "
+        "JOIN productos_venta v ON v.id=p.venta_id ORDER BY p.id DESC LIMIT 300;",
+        "SELECT created_at, producto_codigo, COALESCE(color_nombre,'') || ' / ' || COALESCE(talle_abbr,''), "
+        "delta, motivo, id, 0, 0, '' FROM productos_movimientostock "
+        "WHERE producto_codigo LIKE ? COLLATE NOCASE ORDER BY id DESC LIMIT 300;",
+        "SELECT p.codigo, p.nombre, COALESCE(NULLIF(t.abbreviation,''),t.nombre,''), COALESCE(c.nombre,''), SUM(s.stock), "
+        "MIN(s.id), 0, 0, '' "
+        "FROM productos_productostock s JOIN productos_producto p ON p.id=s.producto_id "
+        "LEFT JOIN productos_talle t ON t.id=s.talle_id LEFT JOIN productos_color c ON c.id=s.color_id "
+        "WHERE COALESCE(p.codigo,'') LIKE ? COLLATE NOCASE OR p.nombre LIKE ? COLLATE NOCASE "
+        "GROUP BY p.id, t.id, c.id ORDER BY p.nombre, t.\"order\", c.\"order\" LIMIT 500;",
+        "SELECT p.codigo, p.nombre, SUM(i.cantidad), SUM(i.subtotal), p.id, 0, 0, '' "
+        "FROM productos_ventaitem i JOIN productos_venta v ON v.id=i.venta_id "
+        "JOIN productos_producto p ON p.id=i.producto_id "
+        "WHERE date(v.fecha) BETWEEN date(?) AND date(?) AND v.estado='COBRADA' "
+        "GROUP BY p.id ORDER BY SUM(i.subtotal) DESC LIMIT 300;",
+        "SELECT strftime('%Y-%m', fecha), tipo, COUNT(*), SUM(monto), 0, 0, 0, '' "
+        "FROM productos_movimientocaja WHERE date(fecha) BETWEEN date(?) AND date(?) "
+        "GROUP BY strftime('%Y-%m', fecha), tipo ORDER BY 1 DESC, tipo;"
+    };
+    g_auxRows.clear();
+    g_auxIds.clear();
+    g_auxCashMovementIds.clear();
+    g_auxSaleIds.clear();
+    g_auxExternalIds.clear();
+    g_auxSelectedRow = -1;
+    g_auxMessage.clear();
+    if (!g_db) return;
+    if (g_auxKind == 8) {
+        g_auxRows.push_back({
+            L"Impresora fiscal", L"No integrada", L"Requiere el controlador VCL/FiscalPrinterLib_OCX original."
+        });
+        g_auxMessage = L"El ejecutable nativo no envía comandos fiscales; el cierre Z es solo un resumen.";
+        return;
+    }
+    if (g_auxKind == 1 && !TableExists("productos_movimientovendedor")) {
+        g_auxMessage = L"La base local todavía no tiene el historial de movimientos de vendedores.";
+        return;
+    }
+    if (g_auxKind == 2 && !TableExists("productos_movimientoproveedor")) {
+        g_auxMessage = L"La base local todavía no tiene el historial de movimientos de proveedores.";
+        return;
+    }
+    if (g_auxKind < 0 || g_auxKind >= (int)(sizeof(queries) / sizeof(queries[0]))) {
+        g_auxMessage = L"Sección auxiliar desconocida.";
+        return;
+    }
+
+    if (g_auxKind == 6 || g_auxKind == 7) {
+        std::string today = FechaIso().substr(0, 10);
+        if (g_auxDateFrom.empty()) g_auxDateFrom = ToWide((today.substr(0, 8) + "01").c_str());
+        if (g_auxDateTo.empty()) g_auxDateTo = ToWide(today.c_str());
+    }
+
+    sqlite3_stmt* st = nullptr;
+    if (sqlite3_prepare_v2(g_db, queries[g_auxKind], -1, &st, nullptr) != SQLITE_OK) {
+        g_auxMessage = ToWide(sqlite3_errmsg(g_db));
+        return;
+    }
+    if (g_auxKind == 0 || g_auxKind == 1 || g_auxKind == 2 || g_auxKind == 4) {
+        BindText(st, 1, "%" + ToUtf8(g_auxSearch) + "%");
+    } else if (g_auxKind == 5) {
+        std::string search = "%" + ToUtf8(g_auxSearch) + "%";
+        BindText(st, 1, search);
+        BindText(st, 2, search);
+    } else if (g_auxKind == 6 || g_auxKind == 7) {
+        BindText(st, 1, ToUtf8(g_auxDateFrom));
+        BindText(st, 2, ToUtf8(g_auxDateTo));
+    }
+    int rc = SQLITE_ROW;
+    while ((rc = sqlite3_step(st)) == SQLITE_ROW) {
+        std::vector<std::wstring> row;
+        int columns = sqlite3_column_count(st);
+        for (int col = 0; col < columns - 4; ++col) {
+            bool money = (g_auxKind == 0 && (col == 4 || col == 5)) ||
+                (g_auxKind == 1 && (col == 3 || col == 4)) ||
+                (g_auxKind == 2 && (col == 4 || col == 5)) ||
+                (g_auxKind == 3 && col == 3) ||
+                (g_auxKind == 6 && col == 3) ||
+                (g_auxKind == 7 && col == 3);
+            row.push_back(money ? FormatMoney(sqlite3_column_double(st, col))
+                                : ToWide(SqlCol(st, col).c_str()));
+        }
+        g_auxRows.push_back(std::move(row));
+        g_auxIds.push_back(sqlite3_column_int64(st, columns - 4));
+        g_auxCashMovementIds.push_back(sqlite3_column_int64(st, columns - 3));
+        g_auxSaleIds.push_back(sqlite3_column_int64(st, columns - 2));
+        g_auxExternalIds.push_back(SqlCol(st, columns - 1));
+    }
+    if (rc != SQLITE_DONE) g_auxMessage = ToWide(sqlite3_errmsg(g_db));
+    sqlite3_finalize(st);
 }
 
 static bool WriteCheckReport(const std::wstring& reportPath, const std::string& schemaErr) {
@@ -577,12 +807,15 @@ static std::string FetchExternalId(sqlite3_int64 id, const char* table) {
 
 static void QueueVenta(const std::string& externalId, const std::string& numero,
                        const std::string& fecha, const std::string& tipo, const std::string& pago,
+                       int clienteId,
                        double subtotal, double descuento, double total, double costo, const char* estado) {
+    std::string tipoSync = tipo == "FACTURA_A" || tipo == "FACTURA_B" ? "FACTURA_INT" : tipo;
     std::ostringstream payload;
     payload << "{\"external_id\":\"" << JsonEscape(externalId) << "\""
             << ",\"numero\":\"" << JsonEscape(numero) << "\""
-            << ",\"tipo_comprobante\":\"" << JsonEscape(tipo) << "\""
+            << ",\"tipo_comprobante\":\"" << JsonEscape(tipoSync) << "\""
             << ",\"medio_pago\":\"" << JsonEscape(pago) << "\""
+            << ",\"cliente_id\":" << (clienteId > 0 ? std::to_string(clienteId) : "null")
             << ",\"estado\":\"" << JsonEscape(estado) << "\""
             << ",\"fecha\":\"" << JsonEscape(fecha) << "\""
             << ",\"subtotal\":" << std::fixed << std::setprecision(2) << subtotal
@@ -620,19 +853,92 @@ static void QueueVenta(const std::string& externalId, const std::string& numero,
     }
 }
 
-static void QueueCaja(const std::string& externalId, const std::string& concepto, double monto, const std::string& fecha) {
+static bool QueueCaja(const std::string& externalId, const std::string& tipo,
+                      const std::string& concepto, double monto,
+                      const std::string& medio, const std::string& fecha) {
     std::ostringstream payload;
-    payload << "{\"external_id\":\"" << JsonEscape(externalId) << "\",\"tipo\":\"EGRESO\""
+    payload << "{\"external_id\":\"" << JsonEscape(externalId) << "\",\"tipo\":\""
+            << JsonEscape(tipo) << "\""
             << ",\"concepto\":\"" << JsonEscape(concepto) << "\""
             << ",\"monto\":" << std::fixed << std::setprecision(2) << monto
-            << ",\"medio_pago\":\"EFECTIVO\",\"fecha\":\"" << JsonEscape(fecha) << "\"}";
+            << ",\"medio_pago\":\"" << JsonEscape(medio)
+            << "\",\"fecha\":\"" << JsonEscape(fecha) << "\"}";
     sqlite3_stmt* st = nullptr;
     if (sqlite3_prepare_v2(g_db,
         "INSERT INTO pos_sync_queue (tipo, external_id, numero, payload, estado, created_at) VALUES ('caja', ?, '', ?, 'pendiente', ?);",
-        -1, &st, nullptr) != SQLITE_OK) return;
+        -1, &st, nullptr) != SQLITE_OK) return false;
     BindText(st, 1, externalId); BindText(st, 2, payload.str()); BindText(st, 3, fecha);
-    sqlite3_step(st);
+    bool ok = sqlite3_step(st) == SQLITE_DONE;
     sqlite3_finalize(st);
+    return ok;
+}
+
+static bool QueueProducto(const std::string& code, const std::string& name,
+                          const std::string& description, double price, double cost,
+                          const std::string& brand, const std::string& calce,
+                          const std::string& style, const std::string& type,
+                          const std::string& color, const std::string& size, int stock) {
+    sqlite3_stmt* st = nullptr;
+    if (sqlite3_prepare_v2(g_db, "SELECT lower(hex(randomblob(16)));", -1, &st, nullptr) != SQLITE_OK)
+        return false;
+    std::string externalId = sqlite3_step(st) == SQLITE_ROW ? SqlCol(st, 0) : "";
+    sqlite3_finalize(st);
+    if (externalId.empty()) return false;
+
+    std::ostringstream payload;
+    payload << "{\"external_id\":\"" << JsonEscape(externalId)
+            << "\",\"codigo\":\"" << JsonEscape(code)
+            << "\",\"nombre\":\"" << JsonEscape(name)
+            << "\",\"descripcion\":\"" << JsonEscape(description)
+            << "\",\"precio\":" << std::fixed << std::setprecision(2) << price
+            << ",\"costo_actual\":" << cost
+            << ",\"marca\":\"" << JsonEscape(brand)
+            << "\",\"calce\":\"" << JsonEscape(calce)
+            << "\",\"corte\":\"" << JsonEscape(style)
+            << "\",\"tipo\":\"" << JsonEscape(type)
+            << "\",\"color\":\"" << JsonEscape(color)
+            << "\",\"talle\":\"" << JsonEscape(size)
+            << "\",\"stock\":" << stock << "}";
+    if (sqlite3_prepare_v2(g_db,
+        "INSERT INTO pos_sync_queue (tipo, external_id, numero, payload, estado, created_at) "
+        "VALUES ('producto', ?, ?, ?, 'pendiente', ?);", -1, &st, nullptr) != SQLITE_OK)
+        return false;
+    BindText(st, 1, externalId); BindText(st, 2, code); BindText(st, 3, payload.str());
+    BindText(st, 4, FechaIso());
+    bool ok = sqlite3_step(st) == SQLITE_DONE;
+    sqlite3_finalize(st);
+    return ok;
+}
+
+static bool QueueCuenta(const std::string& externalId, const std::string& entidadTipo,
+                        const std::string& entidadNombre, const std::string& tipo,
+                        const std::string& concepto, double monto, const std::string& fecha) {
+    std::ostringstream payload;
+    payload << "{\"external_id\":\"" << JsonEscape(externalId)
+            << "\",\"entidad_tipo\":\"" << JsonEscape(entidadTipo)
+            << "\",\"entidad_nombre\":\"" << JsonEscape(entidadNombre)
+            << "\",\"tipo\":\"" << JsonEscape(tipo)
+            << "\",\"concepto\":\"" << JsonEscape(concepto)
+            << "\",\"monto\":" << std::fixed << std::setprecision(2) << monto
+            << ",\"fecha\":\"" << JsonEscape(fecha) << "\"}";
+    sqlite3_stmt* st = nullptr;
+    if (sqlite3_prepare_v2(g_db,
+        "INSERT INTO pos_sync_queue (tipo, external_id, numero, payload, estado, created_at) "
+        "VALUES ('cuenta', ?, '', ?, 'pendiente', ?);", -1, &st, nullptr) != SQLITE_OK)
+        return false;
+    BindText(st, 1, externalId); BindText(st, 2, payload.str()); BindText(st, 3, fecha);
+    bool ok = sqlite3_step(st) == SQLITE_DONE;
+    sqlite3_finalize(st);
+    return ok;
+}
+
+static std::string NewExternalId() {
+    sqlite3_stmt* st = nullptr;
+    if (sqlite3_prepare_v2(g_db, "SELECT lower(hex(randomblob(16)));", -1, &st, nullptr) != SQLITE_OK)
+        return "";
+    std::string id = sqlite3_step(st) == SQLITE_ROW ? SqlCol(st, 0) : "";
+    sqlite3_finalize(st);
+    return id;
 }
 
 static std::vector<std::string> SplitPipe(const std::string& line) {
@@ -660,7 +966,7 @@ static std::string UnescapePipe(const std::string& s) {
 static bool BoolValue(const std::string& s) { return s == "True" || s == "true" || s == "1"; }
 
 static bool ApplyCatalogo(const std::string& text) {
-    std::vector<std::vector<std::string>> cats, marcas, colores, talles, estilos, tipos, prods, stocks;
+    std::vector<std::vector<std::string>> cats, marcas, colores, talles, estilos, tipos, calces, prods, stocks;
     std::string timestamp;
     std::istringstream in(text);
     std::string line;
@@ -676,6 +982,7 @@ static bool ApplyCatalogo(const std::string& text) {
         else if (f[0] == "T") talles.push_back(f);
         else if (f[0] == "E") estilos.push_back(f);
         else if (f[0] == "I") tipos.push_back(f);
+        else if (f[0] == "A") calces.push_back(f);
         else if (f[0] == "P") prods.push_back(f);
         else if (f[0] == "S") stocks.push_back(f);
     }
@@ -693,7 +1000,8 @@ static bool ApplyCatalogo(const std::string& text) {
     if (!ExecSql("BEGIN TRANSACTION;", &err)) return false;
     bool ok = true;
     for (const char* table : { "productos_productostock", "productos_producto", "productos_marca",
-        "productos_categoria", "productos_color", "productos_talle", "productos_estilo", "productos_tipo" }) {
+        "productos_categoria", "productos_color", "productos_talle", "productos_estilo", "productos_tipo",
+        "pos_catalog_calce" }) {
         if (!ExecSql((std::string("DELETE FROM ") + table + ";").c_str(), &err)) { ok = false; break; }
     }
     auto bindIntOrNull = [](sqlite3_stmt* st, int idx, const std::string& v) {
@@ -737,6 +1045,12 @@ static bool ApplyCatalogo(const std::string& text) {
         ok = run("INSERT INTO productos_tipo (id,nombre,\"order\",esta_activo) VALUES (?,?,?,?);", [&](sqlite3_stmt* st) {
             sqlite3_bind_int64(st, 1, std::atoll(f[1].c_str())); BindText(st, 2, f[2]);
             sqlite3_bind_int(st, 3, std::atoi(f[3].c_str())); sqlite3_bind_int(st, 4, BoolValue(f[4]) ? 1 : 0);
+        });
+        if (!ok) break;
+    }
+    if (ok) for (const auto& f : calces) {
+        ok = run("INSERT INTO pos_catalog_calce (id,nombre) VALUES (?,?);", [&](sqlite3_stmt* st) {
+            sqlite3_bind_int64(st, 1, std::atoll(f[1].c_str())); BindText(st, 2, f[2]);
         });
         if (!ok) break;
     }
@@ -787,17 +1101,19 @@ static bool ApplyCatalogo(const std::string& text) {
 static bool BuildPushPayload(std::string& payload) {
     sqlite3_stmt* st = nullptr;
     if (sqlite3_prepare_v2(g_db, "SELECT tipo, payload FROM pos_sync_queue WHERE COALESCE(estado,'pendiente')!='enviado' ORDER BY id;", -1, &st, nullptr) != SQLITE_OK) return false;
-    std::string ventas, cajas;
+    std::string ventas, cajas, productos, cuentas;
     while (sqlite3_step(st) == SQLITE_ROW) {
         std::string tipo = SqlCol(st, 0), row = SqlCol(st, 1);
         if (row.empty()) continue;
-        std::string& dest = (tipo == "venta") ? ventas : cajas;
+        std::string& dest = tipo == "venta" ? ventas
+            : (tipo == "producto" ? productos : (tipo == "cuenta" ? cuentas : cajas));
         if (!dest.empty()) dest += ",";
         dest += row;
     }
     sqlite3_finalize(st);
-    payload = "{\"ventas\":[" + ventas + "],\"cajas\":[" + cajas + "]}";
-    return !ventas.empty() || !cajas.empty();
+    payload = "{\"productos\":[" + productos + "],\"cuentas\":[" + cuentas
+        + "],\"ventas\":[" + ventas + "],\"cajas\":[" + cajas + "]}";
+    return !productos.empty() || !cuentas.empty() || !ventas.empty() || !cajas.empty();
 }
 
 static void MarkQueueSynced(const std::string& externalId) {
@@ -1310,6 +1626,9 @@ static void RefreshData() {
         }
         sqlite3_finalize(st);
     }
+
+    RefreshCatalogData();
+    RefreshAuxiliaryData();
 }
 
 static void PushState() {
@@ -1410,6 +1729,27 @@ static void Checkout(const std::string& estado) {
     for (const auto& c : g_cart) { subtotal += c.precio * c.cantidad; costo_total += c.costo * c.cantidad; }
     double descuento = std::max(0.0, g_descuento);
     double total = std::max(0.0, subtotal - descuento);
+    double recibido = 0;
+    double vuelto = 0;
+    if (estado == "COBRADA" && g_tipo != "PRESUPUESTO") {
+        if (g_pago == "CREDITO" || g_pago == "DEBITO" || g_pago == "MP") {
+            Notify("No se registró la venta: tarjeta y QR requieren una aprobación de la pasarela, que aún no está integrada en este ejecutable.", "warn");
+            return;
+        }
+        if (g_pago == "EFECTIVO" && total > 0) {
+            if (!ParseAmount(g_editRecibido, recibido) || recibido < total) {
+                Notify("Ingresá un importe recibido válido e igual o mayor al total. No se registró la venta.", "warn");
+                return;
+            }
+            vuelto = recibido - total;
+        } else if (g_pago == "CTA_CTE" && g_clienteId <= 0) {
+            Notify("Seleccioná un cliente para cargar la venta en cuenta corriente.", "warn");
+            return;
+        } else if (g_pago != "EFECTIVO" && g_pago != "CTA_CTE") {
+            Notify("Medio de pago no reconocido. No se registró la venta.", "warn");
+            return;
+        }
+    }
 
     for (const auto& c : g_cart) {
         sqlite3_stmt* st = nullptr;
@@ -1491,11 +1831,14 @@ static void Checkout(const std::string& estado) {
         }
     }
 
-    if (ok && estado == "COBRADA" && g_tipo != "PRESUPUESTO" && g_pago != "CTA_CTE" && total > 0) {
+    if (ok && estado == "COBRADA" && g_tipo != "PRESUPUESTO" && g_pago == "EFECTIVO" && total > 0) {
         st = nullptr;
-        if (sqlite3_prepare_v2(g_db, "INSERT INTO productos_ventapago (venta_id, medio_pago, monto, fecha) VALUES (?,?,?,datetime('now'));", -1, &st, nullptr) != SQLITE_OK) { err = sqlite3_errmsg(g_db); ok = false; }
+        if (sqlite3_prepare_v2(g_db,
+            "INSERT INTO productos_ventapago (venta_id, medio_pago, monto, monto_recibido, vuelto, fecha) "
+            "VALUES (?,?,?,?,?,datetime('now'));", -1, &st, nullptr) != SQLITE_OK) { err = sqlite3_errmsg(g_db); ok = false; }
         else {
             sqlite3_bind_int64(st, 1, venta_id); BindText(st, 2, g_pago); sqlite3_bind_double(st, 3, total);
+            sqlite3_bind_double(st, 4, recibido); sqlite3_bind_double(st, 5, vuelto);
             ok = StepDone(st, "No se pudo registrar el pago", &err);
         }
         if (ok) {
@@ -1511,14 +1854,29 @@ static void Checkout(const std::string& estado) {
             }
         }
     }
+    if (ok && estado == "COBRADA" && g_tipo != "PRESUPUESTO" && g_pago == "CTA_CTE" && total > 0) {
+        st = nullptr;
+        if (sqlite3_prepare_v2(g_db,
+            "INSERT INTO productos_movimientocuentacorriente (cliente_id, venta_id, fecha, tipo, concepto, monto) "
+            "VALUES (?, ?, datetime('now'), 'CARGO', ?, ?);", -1, &st, nullptr) != SQLITE_OK) {
+            err = sqlite3_errmsg(g_db); ok = false;
+        } else {
+            sqlite3_bind_int(st, 1, g_clienteId);
+            sqlite3_bind_int64(st, 2, venta_id);
+            BindText(st, 3, "Venta " + numero);
+            sqlite3_bind_double(st, 4, total);
+            ok = StepDone(st, "No se pudo cargar la venta en la cuenta corriente", &err);
+        }
+    }
 
     ExecSql(ok ? "COMMIT;" : "ROLLBACK;", nullptr);
     if (!ok) { Notify(err, "error"); return; }
 
-    QueueVenta(FetchExternalId(venta_id, "productos_venta"), numero, fecha, g_tipo, g_pago,
+    QueueVenta(FetchExternalId(venta_id, "productos_venta"), numero, fecha, g_tipo, g_pago, g_clienteId,
                subtotal, descuento, total, costo_total, estado.c_str());
     g_cart.clear();
     g_descuento = 0;
+    g_editRecibido = L"0";
     g_ventaActiva = false;
     RefreshData();
     PushState();
@@ -1537,10 +1895,11 @@ static void AddExpense(const std::string& concepto, double monto) {
     }
     BindText(st, 1, concepto); sqlite3_bind_double(st, 2, monto); BindText(st, 3, fecha);
     sqlite3_step(st); sqlite3_finalize(st);
-    QueueCaja(FetchExternalId(sqlite3_last_insert_rowid(g_db), "productos_movimientocaja"), concepto, monto, fecha);
+    bool queued = QueueCaja(FetchExternalId(sqlite3_last_insert_rowid(g_db), "productos_movimientocaja"),
+                            "EGRESO", concepto, monto, "EFECTIVO", fecha);
     RefreshData(); PushState();
-    Notify("Gasto registrado: " + concepto, "");
-    IntentarSincronizar(true);
+    Notify(queued ? ("Gasto registrado: " + concepto) : "Gasto guardado localmente; no se pudo encolar para sincronización.", queued ? "" : "warn");
+    if (queued) IntentarSincronizar(true);
 }
 
 /* ==================== Servidor local eliminado: interfaz 100% nativa ==================== */
@@ -1582,6 +1941,10 @@ enum UiHit {
     HIT_ADD_PROMO = 955,
     HIT_ADD_RUBRO = 956,
     HIT_ADD_MOV_STOCK = 957,
+    HIT_ADD_AUX_MOVEMENT = 958,
+    HIT_ADD_PRODUCT = 959,
+    HIT_EDIT_PROVEEDOR = 960,
+    HIT_EDIT_VENDEDOR = 961,
     HIT_TOGGLE_PROMO_BASE = 1000,
     HIT_PAY_VENC_BASE = 1100,
     HIT_MODULE_FORM_SAVE = 1210,
@@ -1589,6 +1952,15 @@ enum UiHit {
     HIT_MODULE_FORM_FIELD_BASE = 1220,
     HIT_INVENTORY_CANCEL = 1250, HIT_INVENTORY_SELECT = 1251, HIT_INVENTORY_ROW = 1252,
     HIT_INVENTORY_SEARCH = 1253,
+    HIT_CATALOG_TYPE_BASE = 3000,
+    HIT_ADD_CATALOG = 3010,
+    HIT_AUX_TYPE_BASE = 3100,
+    HIT_AUX_DELETE_BASE = 3200,
+    HIT_AUX_SELECT_BASE = 3300,
+    HIT_EDIT_AUX_SEARCH = 1264,
+    HIT_EDIT_AUX_DATE_FROM = 1265,
+    HIT_EDIT_AUX_DATE_TO = 1266,
+    HIT_AUX_FILTER = 1267,
     HIT_EDIT_LEGACY_PRODUCT_SEARCH = 1254,
     HIT_EDIT_LEGACY_CLIENT_SEARCH = 1255,
     HIT_NEW_CLIENT_NAME = 1260, HIT_NEW_CLIENT_EMAIL = 1261,
@@ -1596,7 +1968,16 @@ enum UiHit {
     HIT_LEGACY_PRODUCT_BASE = 1500,
     HIT_SELLER_BASE = 2000,
     HIT_LEGACY_CLIENT_SUGGEST_BASE = 2200,
-    HIT_LEGACY_CART_BODY = 2300, HIT_LEGACY_CART_ROW_BASE = 2310
+    HIT_LEGACY_CART_BODY = 2300, HIT_LEGACY_CART_ROW_BASE = 2310,
+    HIT_MODULE_PROVIDER_ROW_BASE = 4000,
+    HIT_MODULE_SELLER_ROW_BASE = 4100,
+    HIT_MODULE_PROVIDER_LEDGER_BASE = 4600,
+    HIT_MODULE_SELLER_LEDGER_BASE = 4700,
+    HIT_MODULE_PROVIDER_EDIT_BASE = 4800,
+    HIT_MODULE_PROVIDER_DELETE_BASE = 4900,
+    HIT_MODULE_SELLER_EDIT_BASE = 5000,
+    HIT_MODULE_SELLER_DELETE_BASE = 5100,
+    HIT_MODULE_CLIENT_ROW_BASE = 5200
 };
 
 struct HitRegion { RECT rc; int id; int data; };
@@ -1608,6 +1989,9 @@ struct ImageCacheEntry {
 };
 
 static std::vector<HitRegion> g_hits;
+static std::unordered_map<HWND, std::vector<HitRegion>> g_moduleWindowHits;
+static std::unordered_map<HWND, int> g_moduleWindowScroll;
+static std::unordered_map<HWND, int> g_moduleWindowFocus;
 static std::vector<ImageCacheEntry> g_imageCache;
 static ULONG_PTR g_gdiToken = 0;
 
@@ -1616,7 +2000,7 @@ static HFONT g_fTitle = nullptr, g_fTotal = nullptr, g_fBig = nullptr;
 static HFONT g_fInvoice = nullptr, g_fLegacyBold = nullptr;
 static HFONT g_fInventoryBold = nullptr;
 
-static std::wstring g_editSku, g_editQty = L"1", g_editRecibido = L"0", g_editDescuento = L"0";
+static std::wstring g_editSku, g_editQty = L"1", g_editDescuento = L"0";
 static std::wstring g_editClientSearch, g_editExpConcepto, g_editExpMonto;
 static std::wstring g_editCfgUrl, g_editCfgToken;
 static std::string g_colorFilter, g_sizeFilter;
@@ -2027,7 +2411,8 @@ static void UiTable(HDC dc, RECT card, const std::wstring& title, const std::wst
                     const std::vector<std::wstring>& headers,
                     const std::vector<std::vector<std::wstring>>& rows,
                     const std::vector<double>& weights,
-                    std::function<void(int, RECT)> onRow = nullptr) {
+                    std::function<void(int, RECT)> onRow = nullptr,
+                    int selectedRow = -1) {
     RECT body = UiCard(dc, card, title, right);
     int hh = 26, rh = 28;
     RECT head = UiR(body.left, body.top, body.right, body.top + hh);
@@ -2048,7 +2433,8 @@ static void UiTable(HDC dc, RECT card, const std::wstring& title, const std::wst
         RECT row = UiR(clip.left, clip.top + (int)(i - g_scroll) * rh, clip.right,
                        clip.top + (int)(i - g_scroll + 1) * rh);
         if (row.top >= clip.bottom) break;
-        if (i % 2) UiFill(dc, row, RGB(244, 246, 250));
+        if ((int)i == selectedRow) UiFill(dc, row, RGB(255, 242, 210));
+        else if (i % 2) UiFill(dc, row, RGB(244, 246, 250));
         acc = 0;
         for (size_t c = 0; c < rows[i].size() && c < headers.size(); ++c) {
             long x1 = body.left + (long)(acc * (body.right - body.left));
@@ -2118,7 +2504,7 @@ static void UiDrawSidebar(HDC dc, RECT rc) {
     // Arriba-izquierda: &NUEVA, ACEPTA, CANCELA, IMPRIME | Arriba-derecha: MODULOS (6x2)
     int topY = 50;
     int panelH = 108;
-    int modW = 456;
+    int modW = 500;
     int leftW = std::max(300L, rc.right - modW - 16);
 
     RECT leftPanel = UiR(8, topY, leftW, topY + panelH);
@@ -2140,16 +2526,17 @@ static void UiDrawSidebar(HDC dc, RECT rc) {
     RECT modBox = UiR(rc.right - modW - 8, topY, rc.right - 8, topY + panelH);
     UiRound(dc, modBox, CLR_LOWEST, CLR_OUTLINE, 8);
     struct ModBtn { const wchar_t* label; int tab; };
-    const ModBtn mods[12] = {
+    const ModBtn mods[14] = {
         { L"R. de Caja", 5 }, { L"Listados", 10 }, { L"Promos", 11 },
         { L"Pendiente", 6 }, { L"Vendedores", 7 }, { L"Inventario", 2 },
         { L"Mov.Inv.", 12 }, { L"Proveedores", 8 }, { L"Clientes", 3 },
-        { L"Cierre Z", 13 }, { L"Facturas", 1 }, { L"Tarjetas", 9 }
+        { L"Cierre Z", 13 }, { L"Facturas", 1 }, { L"Tarjetas", 9 }, { L"Catálogo", 14 },
+        { L"Otros", 15 }
     };
-    int bw = 70, bh = 44, gx = 4, gy = 4;
+    int bw = 65, bh = 44, gx = 4, gy = 4;
     int sx = modBox.left + 8, sy = modBox.top + 8;
-    for (int i = 0; i < 12; ++i) {
-        int col = i % 6, row = i / 6;
+    for (int i = 0; i < 14; ++i) {
+        int col = i % 7, row = i / 7;
         RECT b = UiR(sx + col * (bw + gx), sy + row * (bh + gy),
                      sx + col * (bw + gx) + bw, sy + row * (bh + gy) + bh);
         bool active = (g_activeTab == mods[i].tab && g_activeTab != 0);
@@ -2286,12 +2673,12 @@ static void UiDrawTotals(HDC dc, RECT card) {
     y += 94;
     UiText(dc, UiR(body.left + 4, y, body.right - 4, y + 18), L"FORMA DE PAGO PRINCIPAL", g_fSmall, CLR_MUTED);
     y += 20;
-    const char* pays[4] = { "EFECTIVO", "CREDITO", "MP", "CTA_CTE" };
-    const wchar_t* payLabels[4] = { L"[1] Efectivo ARS", L"[2] Tarjeta Crédito", L"[3] QR / Transferencia", L"[4] Cta. Corriente" };
-    int bw = (body.right - body.left - 6) / 2;
-    for (int i = 0; i < 4; ++i) {
-        RECT b = UiR(body.left + (i % 2) * (bw + 6), y + (i / 2) * 38,
-                     body.left + (i % 2) * (bw + 6) + bw, y + (i / 2) * 38 + 34);
+    const char* pays[5] = { "EFECTIVO", "CREDITO", "DEBITO", "MP", "CTA_CTE" };
+    const wchar_t* payLabels[5] = { L"[1] Efectivo", L"[2] Crédito", L"[3] Débito", L"[4] QR", L"[5] Cta. Cte." };
+    int bw = (body.right - body.left - 12) / 3;
+    for (int i = 0; i < 5; ++i) {
+        RECT b = UiR(body.left + (i % 3) * (bw + 6), y + (i / 3) * 38,
+                     body.left + (i % 3) * (bw + 6) + bw, y + (i / 3) * 38 + 34);
         bool on = g_pago == pays[i];
         UiRound(dc, b, on ? CLR_GOLD_DARK : CLR_CONTAINER, on ? CLR_GOLD : CLR_OUTLINE, 3);
         UiText(dc, UiR(b.left + 8, b.top, b.right - 8, b.bottom), payLabels[i], g_fSmall,
@@ -2299,14 +2686,24 @@ static void UiDrawTotals(HDC dc, RECT card) {
         UiAddHit(HIT_PAY_BASE + i, 0, b);
     }
     y += 80;
-    UiText(dc, UiR(body.left + 4, y, body.right - 90, y + 30), L"Importe recibido:", g_fSmall, CLR_MUTED);
-    UiEdit(dc, UiR(body.right - 90, y, body.right - 4, y + 30), g_editRecibido, HIT_EDIT_RECIBIDO);
-    y += 34;
-    UiText(dc, UiR(body.left + 4, y, body.right - 140, y + 20), L"Vuelto exacto:", g_fSmall, CLR_MUTED);
-    double rec = std::wcstod(g_editRecibido.c_str(), nullptr);
-    UiText(dc, UiR(body.right - 140, y, body.right - 4, y + 20), FormatMoney(std::max(0.0, rec - g_total)), g_fSmall, CLR_GREEN,
-           DT_RIGHT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
-    y += 24;
+    if (g_pago == "EFECTIVO") {
+        UiText(dc, UiR(body.left + 4, y, body.right - 90, y + 30), L"Importe recibido:", g_fSmall, CLR_MUTED);
+        UiEdit(dc, UiR(body.right - 90, y, body.right - 4, y + 30), g_editRecibido, HIT_EDIT_RECIBIDO);
+        y += 34;
+        UiText(dc, UiR(body.left + 4, y, body.right - 140, y + 20), L"Vuelto exacto:", g_fSmall, CLR_MUTED);
+        double rec = 0;
+        ParseAmount(g_editRecibido, rec);
+        UiText(dc, UiR(body.right - 140, y, body.right - 4, y + 20), FormatMoney(std::max(0.0, rec - g_total)), g_fSmall, CLR_GREEN,
+               DT_RIGHT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+        y += 24;
+    } else {
+        const wchar_t* paymentNotice = g_pago == "CTA_CTE"
+            ? L"La venta se cargará a la cuenta corriente del cliente seleccionado."
+            : L"Pasarela no integrada: no se puede confirmar el cobro con tarjeta o QR.";
+        UiText(dc, UiR(body.left + 4, y, body.right - 4, y + 54), paymentNotice, g_fSmall, CLR_GOLD,
+               DT_LEFT | DT_VCENTER | DT_WORDBREAK);
+        y += 58;
+    }
     if (y + 42 <= body.bottom)
         UiButton(dc, UiR(body.left, y, body.right, y + 42), L"⎙ EMITIR FACTURA Y COBRAR [F9]", 1, HIT_COBRAR);
     if (y + 78 <= body.bottom) {
@@ -3499,10 +3896,12 @@ static void UiDrawSimpleTables(HDC dc, RECT area) {
                              ToWide((p.talle + " / " + p.color).c_str()), FormatMoney(p.costo),
                              FormatMoney(p.precio), std::to_wstring(p.stock) });
         }
-        UiTable(dc, UiR(area.left + 8, area.top + 8, area.right - 8, area.bottom - 8), L"Stock e Inventario",
+        UiTable(dc, UiR(area.left + 8, area.top + 48, area.right - 8, area.bottom - 8), L"Stock e Inventario",
                 std::to_wstring(g_products.size()) + L" variantes",
                 { L"Código", L"Prenda", L"Color / Talle", L"Costo", L"Precio", L"Stock" }, rows,
                 { 0.13, 0.29, 0.18, 0.14, 0.14, 0.12 });
+        UiButton(dc, UiR(area.right - 206, area.top + 12, area.right - 12, area.top + 40),
+                 L"+ Nuevo producto", 1, HIT_ADD_PRODUCT);
     } else if (g_activeTab == 3) {
         std::vector<std::vector<std::wstring>> rows;
         std::string q = UiLower(ToUtf8(g_editClientSearch));
@@ -3518,9 +3917,13 @@ static void UiDrawSimpleTables(HDC dc, RECT area) {
                 { L"Nombre", L"Email", L"Grupo", L"Ventas", L"Acción" }, rows,
                 { 0.28, 0.26, 0.16, 0.16, 0.14 },
                 [&](int i, RECT row) {
+                    if (i >= 0 && i < (int)visibleClients.size())
+                        UiAddHit(HIT_MODULE_CLIENT_ROW_BASE + i, visibleClients[i]->id, row);
                     RECT b = UiR(row.right - 86, row.top + 3, row.right - 6, row.top + 25);
                     UiRound(dc, b, CLR_CONTAINER, CLR_OUTLINE, 3);
-                    UiText(dc, b, L"Asignar", g_fSmall, CLR_GOLD, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+                    bool inModuleWindow = g_moduleWindowTabs.find(g_hwnd) != g_moduleWindowTabs.end();
+                    UiText(dc, b, inModuleWindow ? L"Cuenta" : L"Asignar", g_fSmall, CLR_GOLD,
+                           DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
                     UiAddHit(HIT_CLIENT_ASSIGN_BASE + i, i < (int)visibleClients.size() ? visibleClients[i]->id : 0, b);
                 });
         RECT search = UiR(area.right - 300, area.top + 14, area.right - 20, area.top + 40);
@@ -3546,6 +3949,12 @@ static void UiDrawSimpleTables(HDC dc, RECT area) {
         for (const auto& pd : g_pedidos) {
             std::string estado = UiLower(ToUtf8(pd.estado));
             if (estado == "recibido" || estado == "cancelado") continue;
+            if (g_moduleOrderProviderId > 0) {
+                auto provider = std::find_if(g_proveedores.begin(), g_proveedores.end(),
+                    [](const ProveedorRow& p) { return p.id == g_moduleOrderProviderId; });
+                if (provider == g_proveedores.end() || UiLower(ToUtf8(provider->nombre)) != UiLower(ToUtf8(pd.proveedor)))
+                    continue;
+            }
             pedRows.push_back({ pd.proveedor, pd.fecha, pd.estado, FormatMoney(pd.total) });
         }
         UiTable(dc, UiR(area.left + 8, area.top + 8, area.right - 8, area.bottom - 8), L"Pendientes enviados a proveedores",
@@ -3555,23 +3964,66 @@ static void UiDrawSimpleTables(HDC dc, RECT area) {
         UiButton(dc, UiR(area.right - 162, area.top + 14, area.right - 16, area.top + 38), L"+ Nuevo Pedido", 1, HIT_ADD_PEDIDO);
     } else if (g_activeTab == 7) {
         std::vector<std::vector<std::wstring>> rows;
+        int selectedSellerRow = -1;
         for (const auto& v : g_vendedores)
+        {
+            if (v.id == g_selectedVendedor) selectedSellerRow = (int)rows.size();
             rows.push_back({ v.nombre, v.telefono, std::to_wstring((int)v.comision) + L"%", FormatMoney(v.totalVendido),
-                             v.activo ? L"Activo" : L"Inactivo" });
+                             v.activo ? L"Activo" : L"Inactivo", L"" });
+        }
         UiTable(dc, UiR(area.left + 8, area.top + 8, area.right - 8, area.bottom - 8), L"Vendedores y Comisiones",
                 std::to_wstring(g_vendedores.size()) + L" vendedores",
-                { L"Nombre", L"Teléfono", L"Comisión", L"Vendido", L"Estado" }, rows,
-                { 0.28, 0.20, 0.16, 0.20, 0.16 });
+                { L"Nombre", L"Teléfono", L"Comisión", L"Vendido", L"Estado", L"Acciones" }, rows,
+                { 0.22, 0.16, 0.13, 0.16, 0.12, 0.21 },
+                [&](int i, RECT row) {
+                    if (i < 0 || i >= (int)g_vendedores.size()) return;
+                    const VendedorRow& seller = g_vendedores[i];
+                    UiAddHit(HIT_MODULE_SELLER_ROW_BASE + i, seller.id, row);
+                    RECT ledger = UiR(row.right - 174, row.top + 3, row.right - 118, row.top + 25);
+                    RECT edit = UiR(row.right - 114, row.top + 3, row.right - 60, row.top + 25);
+                    RECT remove = UiR(row.right - 56, row.top + 3, row.right - 4, row.top + 25);
+                    UiRound(dc, ledger, CLR_CONTAINER, CLR_OUTLINE, 3);
+                    UiText(dc, ledger, L"Mov.", g_fSmall, CLR_GOLD, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+                    UiAddHit(HIT_MODULE_SELLER_LEDGER_BASE + i, seller.id, ledger);
+                    UiRound(dc, edit, CLR_CONTAINER, CLR_OUTLINE, 3);
+                    UiText(dc, edit, L"Editar", g_fSmall, CLR_GOLD, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+                    UiAddHit(HIT_MODULE_SELLER_EDIT_BASE + i, seller.id, edit);
+                    UiRound(dc, remove, CLR_CONTAINER, CLR_OUTLINE, 3);
+                    UiText(dc, remove, seller.activo ? L"Baja" : L"Alta", g_fSmall,
+                           seller.activo ? CLR_ERROR : CLR_GREEN, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+                    UiAddHit(HIT_MODULE_SELLER_DELETE_BASE + i, seller.id, remove);
+                }, selectedSellerRow);
         UiButton(dc, UiR(area.right - 170, area.top + 14, area.right - 16, area.top + 38), L"+ Nuevo Vendedor", 1, HIT_ADD_VENDEDOR);
     } else if (g_activeTab == 8) {
         int midX = (area.left + area.right) / 2;
         std::vector<std::vector<std::wstring>> provRows;
+        int selectedProviderRow = -1;
         for (const auto& p : g_proveedores)
-            provRows.push_back({ p.nombre, p.cuit, p.telefono, FormatMoney(p.saldo) });
+        {
+            if (p.id == g_selectedProviderId) selectedProviderRow = (int)provRows.size();
+            provRows.push_back({ p.nombre, p.cuit, p.telefono, FormatMoney(p.saldo), L"" });
+        }
         UiTable(dc, UiR(area.left + 8, area.top + 8, midX - 4, area.bottom - 8), L"Proveedores",
                 std::to_wstring(g_proveedores.size()) + L" registros",
-                { L"Nombre", L"CUIT", L"Teléfono", L"Saldo" }, provRows,
-                { 0.34, 0.22, 0.22, 0.22 });
+                { L"Nombre", L"CUIT", L"Teléfono", L"Saldo", L"Acciones" }, provRows,
+                { 0.26, 0.17, 0.17, 0.16, 0.24 },
+                [&](int i, RECT row) {
+                    if (i < 0 || i >= (int)g_proveedores.size()) return;
+                    const ProveedorRow& provider = g_proveedores[i];
+                    UiAddHit(HIT_MODULE_PROVIDER_ROW_BASE + i, provider.id, row);
+                    RECT ledger = UiR(row.right - 166, row.top + 3, row.right - 114, row.top + 25);
+                    RECT edit = UiR(row.right - 110, row.top + 3, row.right - 58, row.top + 25);
+                    RECT remove = UiR(row.right - 54, row.top + 3, row.right - 4, row.top + 25);
+                    UiRound(dc, ledger, CLR_CONTAINER, CLR_OUTLINE, 3);
+                    UiText(dc, ledger, L"Mov.", g_fSmall, CLR_GOLD, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+                    UiAddHit(HIT_MODULE_PROVIDER_LEDGER_BASE + i, provider.id, ledger);
+                    UiRound(dc, edit, CLR_CONTAINER, CLR_OUTLINE, 3);
+                    UiText(dc, edit, L"Editar", g_fSmall, CLR_GOLD, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+                    UiAddHit(HIT_MODULE_PROVIDER_EDIT_BASE + i, provider.id, edit);
+                    UiRound(dc, remove, CLR_CONTAINER, CLR_OUTLINE, 3);
+                    UiText(dc, remove, L"Baja", g_fSmall, CLR_ERROR, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+                    UiAddHit(HIT_MODULE_PROVIDER_DELETE_BASE + i, provider.id, remove);
+                }, selectedProviderRow);
         UiButton(dc, UiR(midX - 156, area.top + 14, midX - 12, area.top + 38), L"+ Nuevo Proveedor", 1, HIT_ADD_PROVEEDOR);
 
         std::vector<std::vector<std::wstring>> vencRows;
@@ -3657,6 +4109,102 @@ static void UiDrawSimpleTables(HDC dc, RECT area) {
                 std::to_wstring(rows.size()) + L" movimientos",
                 { L"Fecha", L"Tipo", L"Concepto", L"Medio", L"Monto" }, rows,
                 { 0.20, 0.12, 0.36, 0.14, 0.18 });
+    } else if (g_activeTab == 14) {
+        static const wchar_t* labels[] = {
+            L"Colores", L"Talles", L"Cortes", L"Tipos", L"Calces", L"Marcas", L"Grupos", L"Categorías"
+        };
+        int gap = 4;
+        int buttonWidth = (area.right - area.left - 16 - gap * 7) / 8;
+        for (int i = 0; i < 8; ++i) {
+            int x = area.left + 8 + i * (buttonWidth + gap);
+            RECT button = UiR(x, area.top + 8, x + buttonWidth, area.top + 36);
+            UiButton(dc, button, labels[i], g_catalogKind == i ? 1 : 0, HIT_CATALOG_TYPE_BASE + i);
+        }
+        UiButton(dc, UiR(area.right - 164, area.top + 44, area.right - 12, area.top + 74),
+                 L"+ Nuevo", 1, HIT_ADD_CATALOG);
+        std::vector<std::vector<std::wstring>> rows;
+        for (const auto& item : g_catalogRows)
+            rows.push_back({ item.nombre, item.detalle, item.estado });
+        UiTable(dc, UiR(area.left + 8, area.top + 82, area.right - 8, area.bottom - 8),
+                labels[g_catalogKind], std::to_wstring(rows.size()) + L" registros",
+                { L"Nombre", L"Detalle", L"Estado" }, rows, { 0.42, 0.34, 0.24 });
+        if (!g_catalogMessage.empty())
+            UiText(dc, UiR(area.left + 18, area.top + 48, area.right - 180, area.top + 74),
+                   g_catalogMessage, g_fSmall, CLR_GOLD, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+    } else if (g_activeTab == 15) {
+        static const wchar_t* labels[] = {
+            L"Cta. Cte. Clientes", L"Mov. Vendedores", L"Mov. Proveedores",
+            L"Mov. Tarjetas", L"Historial Código", L"Stock por Talle",
+            L"Análisis Ventas", L"Totales Caja", L"Fiscal"
+        };
+        static const wchar_t* titles[] = {
+            L"Cuenta corriente de clientes", L"Movimientos de vendedores",
+            L"Movimientos de proveedores", L"Pagos registrados por venta",
+            L"Historial de movimientos por código", L"Existencias por talle y color",
+            L"Análisis de ventas por artículo", L"Totales de caja por mes y tipo",
+            L"Compatibilidad de impresora fiscal"
+        };
+        int gap = 3;
+        int buttonWidth = (area.right - area.left - 16 - gap * 8) / 9;
+        for (int i = 0; i < 9; ++i) {
+            int x = area.left + 8 + i * (buttonWidth + gap);
+            UiButton(dc, UiR(x, area.top + 8, x + buttonWidth, area.top + 36),
+                     labels[i], g_auxKind == i ? 1 : 0, HIT_AUX_TYPE_BASE + i);
+        }
+        if (g_auxKind <= 5) {
+            UiText(dc, UiR(area.left + 12, area.top + 42, area.left + 62, area.top + 68),
+                   L"Buscar", g_fSmall, CLR_MUTED, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+            UiEdit(dc, UiR(area.left + 62, area.top + 42, area.left + 310, area.top + 68),
+                   g_auxSearch, HIT_EDIT_AUX_SEARCH, L"Nombre o código");
+            if (g_auxKind <= 2) {
+                UiButton(dc, UiR(area.right - 252, area.top + 42, area.right - 136, area.top + 68),
+                         L"+ Movimiento", 1, HIT_ADD_AUX_MOVEMENT);
+                UiButton(dc, UiR(area.right - 130, area.top + 42, area.right - 12, area.top + 68),
+                         L"Eliminar", 3, HIT_AUX_DELETE_BASE);
+            }
+        } else if (g_auxKind == 6 || g_auxKind == 7) {
+            UiText(dc, UiR(area.left + 12, area.top + 42, area.left + 48, area.top + 68),
+                   L"Desde", g_fSmall, CLR_MUTED, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+            UiEdit(dc, UiR(area.left + 48, area.top + 42, area.left + 158, area.top + 68),
+                   g_auxDateFrom, HIT_EDIT_AUX_DATE_FROM);
+            UiText(dc, UiR(area.left + 166, area.top + 42, area.left + 202, area.top + 68),
+                   L"Hasta", g_fSmall, CLR_MUTED, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+            UiEdit(dc, UiR(area.left + 202, area.top + 42, area.left + 312, area.top + 68),
+                   g_auxDateTo, HIT_EDIT_AUX_DATE_TO);
+            UiButton(dc, UiR(area.left + 322, area.top + 42, area.left + 424, area.top + 68),
+                     L"Actualizar", 1, HIT_AUX_FILTER);
+        }
+        if (!g_auxMessage.empty())
+            UiText(dc, UiR(area.left + 318, area.top + 42, area.right - 12, area.top + 68),
+                   g_auxMessage, g_fSmall, CLR_GOLD, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+        static const std::vector<std::wstring> columnHeaders[] = {
+            { L"Cliente", L"Fecha", L"Tipo", L"Concepto", L"Monto", L"Saldo" },
+            { L"Vendedor", L"Fecha", L"Tipo", L"Monto", L"Saldo" },
+            { L"Proveedor", L"Fecha", L"Tipo", L"Concepto", L"Monto", L"Saldo" },
+            { L"Venta", L"Medio de pago", L"Fecha", L"Monto" },
+            { L"Fecha", L"Código", L"Color / Talle", L"Variación", L"Motivo" },
+            { L"Código", L"Producto", L"Talle", L"Color", L"Stock" },
+            { L"Código", L"Producto", L"Unidades", L"Facturación" },
+            { L"Mes", L"Tipo", L"Movimientos", L"Monto" },
+            { L"Componente", L"Estado", L"Detalle" }
+        };
+        static const std::vector<double> columnWidths[] = {
+            { 0.18, 0.15, 0.10, 0.27, 0.14, 0.16 },
+            { 0.23, 0.17, 0.20, 0.20, 0.20 },
+            { 0.18, 0.15, 0.10, 0.25, 0.14, 0.18 },
+            { 0.20, 0.24, 0.32, 0.24 },
+            { 0.20, 0.15, 0.22, 0.14, 0.29 },
+            { 0.14, 0.34, 0.16, 0.16, 0.20 },
+            { 0.16, 0.38, 0.18, 0.28 },
+            { 0.24, 0.20, 0.22, 0.34 },
+            { 0.22, 0.20, 0.58 }
+        };
+        UiTable(dc, UiR(area.left + 8, area.top + 74, area.right - 8, area.bottom - 8),
+                titles[g_auxKind], std::to_wstring(g_auxRows.size()) + L" registros",
+                columnHeaders[g_auxKind], g_auxRows, columnWidths[g_auxKind],
+                [](int row, RECT rect) {
+                    if (g_auxKind <= 2) UiAddHit(HIT_AUX_SELECT_BASE + row, row, rect);
+                }, g_auxSelectedRow);
     }
 }
 
@@ -3702,26 +4250,66 @@ static void UiDrawConfig(HDC dc, RECT rc) {
 }
 
 static int UiModuleFormFieldCount(int action) {
-    if (action == HIT_ADD_PROVEEDOR || action == HIT_ADD_VENCIMIENTO) return 4;
-    if (action == HIT_ADD_PEDIDO || action == HIT_ADD_VENDEDOR || action == HIT_ADD_TARJETA) return 3;
+    if (action == HIT_ADD_PRODUCT) return 12;
+    if (action == HIT_ADD_CATALOG) {
+        if (g_catalogKind == 0 || g_catalogKind == 1 || g_catalogKind == 5 ||
+            g_catalogKind == 6 || g_catalogKind == 7) return 2;
+        return 1;
+    }
+    if (action == HIT_ADD_PROVEEDOR || action == HIT_EDIT_PROVEEDOR || action == HIT_ADD_VENCIMIENTO) return 4;
+    if (action == HIT_ADD_PEDIDO || action == HIT_ADD_VENDEDOR || action == HIT_EDIT_VENDEDOR ||
+        action == HIT_ADD_TARJETA) return 3;
     if (action == HIT_ADD_PROMO || action == HIT_ADD_RUBRO) return 2;
     if (action == HIT_ADD_MOV_STOCK) return 5;
+    if (action == HIT_ADD_AUX_MOVEMENT) return 5;
     return 0;
 }
 
 static const wchar_t* UiModuleFormTitle(int action) {
+    if (action == HIT_ADD_CATALOG) {
+        static const wchar_t* titles[] = {
+            L"Nuevo color", L"Nuevo talle", L"Nuevo corte", L"Nuevo tipo de tela",
+            L"Nuevo calce", L"Nueva marca", L"Nuevo grupo de clientes", L"Nueva categoría"
+        };
+        return titles[g_catalogKind];
+    }
     if (action == HIT_ADD_PROVEEDOR) return L"Nuevo proveedor";
+    if (action == HIT_EDIT_PROVEEDOR) return L"Modificar proveedor";
     if (action == HIT_ADD_PEDIDO) return L"Nuevo pedido a proveedor";
     if (action == HIT_ADD_VENCIMIENTO) return L"Nuevo vencimiento";
     if (action == HIT_ADD_VENDEDOR) return L"Nuevo vendedor";
+    if (action == HIT_EDIT_VENDEDOR) return L"Modificar vendedor";
     if (action == HIT_ADD_TARJETA) return L"Nuevo plan de tarjeta";
     if (action == HIT_ADD_PROMO) return L"Nueva promoción";
     if (action == HIT_ADD_RUBRO) return L"Nuevo rubro de caja";
     if (action == HIT_ADD_MOV_STOCK) return L"Registrar movimiento de inventario";
+    if (action == HIT_ADD_AUX_MOVEMENT) {
+        static const wchar_t* titles[] = {
+            L"Nuevo movimiento de cuenta corriente",
+            L"Nuevo movimiento de vendedor",
+            L"Nuevo movimiento de proveedor"
+        };
+        return titles[g_auxKind];
+    }
+    if (action == HIT_ADD_PRODUCT) return L"Nuevo producto y variante inicial";
     return L"Nuevo registro";
 }
 
 static const wchar_t* UiModuleFormFieldLabel(int action, int field) {
+    if (action == HIT_ADD_CATALOG) {
+        static const wchar_t* color[] = { L"Nombre", L"Color hexadecimal (#RRGGBB)" };
+        static const wchar_t* talle[] = { L"Nombre", L"Abreviatura" };
+        static const wchar_t* marca[] = { L"Nombre", L"Sitio web (opcional)" };
+        static const wchar_t* grupo[] = { L"Nombre", L"Descuento (%)" };
+        static const wchar_t* categoria[] = { L"Nombre", L"Descripción (opcional)" };
+        static const wchar_t* nombre[] = { L"Nombre" };
+        if (g_catalogKind == 0) return color[field];
+        if (g_catalogKind == 1) return talle[field];
+        if (g_catalogKind == 5) return marca[field];
+        if (g_catalogKind == 6) return grupo[field];
+        if (g_catalogKind == 7) return categoria[field];
+        return nombre[field];
+    }
     static const wchar_t* proveedor[] = { L"Nombre", L"CUIT", L"Teléfono", L"Email" };
     static const wchar_t* pedido[] = { L"Proveedor existente", L"Total", L"Notas" };
     static const wchar_t* vencimiento[] = { L"Proveedor existente", L"Fecha (AAAA-MM-DD)", L"Concepto", L"Monto" };
@@ -3730,32 +4318,78 @@ static const wchar_t* UiModuleFormFieldLabel(int action, int field) {
     static const wchar_t* promo[] = { L"Nombre", L"Descuento (%)" };
     static const wchar_t* rubro[] = { L"Nombre", L"Tipo (INGRESO/EGRESO)" };
     static const wchar_t* movimiento[] = { L"Código", L"Color", L"Talle", L"Cambio (+/-)", L"Motivo" };
-    if (action == HIT_ADD_PROVEEDOR) return proveedor[field];
+    static const wchar_t* product[] = {
+        L"Código", L"Nombre", L"Descripción", L"Marca", L"Calce",
+        L"Corte", L"Tipo de tela", L"Color", L"Talle",
+        L"Precio", L"Costo", L"Stock inicial"
+    };
+    static const wchar_t* cuenta[] = { L"Cliente (Apellido, Nombre)", L"Tipo (CARGO/PAGO)", L"Concepto", L"Monto", L"Fecha (AAAA-MM-DD)" };
+    static const wchar_t* vendedorMovimiento[] = { L"Vendedor", L"Tipo (CARGO/PAGO)", L"Concepto", L"Monto", L"Fecha (AAAA-MM-DD)" };
+    static const wchar_t* proveedorMovimiento[] = { L"Proveedor", L"Tipo (CARGO/PAGO)", L"Concepto", L"Monto", L"Fecha (AAAA-MM-DD)" };
+    if (action == HIT_ADD_PROVEEDOR || action == HIT_EDIT_PROVEEDOR) return proveedor[field];
     if (action == HIT_ADD_PEDIDO) return pedido[field];
     if (action == HIT_ADD_VENCIMIENTO) return vencimiento[field];
-    if (action == HIT_ADD_VENDEDOR) return vendedor[field];
+    if (action == HIT_ADD_VENDEDOR || action == HIT_EDIT_VENDEDOR) return vendedor[field];
     if (action == HIT_ADD_TARJETA) return tarjeta[field];
     if (action == HIT_ADD_PROMO) return promo[field];
     if (action == HIT_ADD_RUBRO) return rubro[field];
     if (action == HIT_ADD_MOV_STOCK) return movimiento[field];
+    if (action == HIT_ADD_AUX_MOVEMENT) {
+        if (g_auxKind == 0) return cuenta[field];
+        if (g_auxKind == 1) return vendedorMovimiento[field];
+        return proveedorMovimiento[field];
+    }
+    if (action == HIT_ADD_PRODUCT) return product[field];
     return L"";
 }
 
 static bool UiModuleFormNumericField(int action, int field) {
+    if (action == HIT_ADD_CATALOG) return g_catalogKind == 6 && field == 1;
     return (action == HIT_ADD_PEDIDO && field == 1) ||
         (action == HIT_ADD_VENCIMIENTO && field == 3) ||
-        (action == HIT_ADD_VENDEDOR && field == 2) ||
+        ((action == HIT_ADD_VENDEDOR || action == HIT_EDIT_VENDEDOR) && field == 2) ||
         (action == HIT_ADD_TARJETA && (field == 1 || field == 2)) ||
         (action == HIT_ADD_PROMO && field == 1) ||
-        (action == HIT_ADD_MOV_STOCK && field == 3);
+        (action == HIT_ADD_MOV_STOCK && field == 3) ||
+        (action == HIT_ADD_AUX_MOVEMENT && field == 3) ||
+        (action == HIT_ADD_PRODUCT && field >= 9);
 }
 
 static void UiDrawModuleForm(HDC dc, RECT rc) {
     UiFill(dc, rc, RGB(6, 14, 32));
     UiAddHit(HIT_NONE, 0, rc);
     int count = UiModuleFormFieldCount(g_moduleFormAction);
+    if (g_moduleFormAction == HIT_ADD_PRODUCT) {
+        int width = std::min(920L, rc.right - rc.left - 32);
+        int height = 432;
+        RECT box = UiR((rc.left + rc.right - width) / 2, (rc.top + rc.bottom - height) / 2,
+                       (rc.left + rc.right + width) / 2, (rc.top + rc.bottom + height) / 2);
+        UiRound(dc, box, CLR_LOW, CLR_OUTLINE, 6);
+        UiText(dc, UiR(box.left + 20, box.top + 12, box.right - 20, box.top + 42),
+               UiModuleFormTitle(g_moduleFormAction), g_fTitle, CLR_GOLD);
+        int gap = 12;
+        int cellWidth = (width - 40 - gap * 2) / 3;
+        for (int i = 0; i < count; ++i) {
+            int column = i % 3, row = i / 3;
+            int x = box.left + 20 + column * (cellWidth + gap);
+            int y = box.top + 54 + row * 72;
+            UiText(dc, UiR(x, y, x + cellWidth, y + 18),
+                   UiModuleFormFieldLabel(g_moduleFormAction, i), g_fSmall, CLR_MUTED);
+            UiEdit(dc, UiR(x, y + 20, x + cellWidth, y + 49),
+                   g_moduleFormValues[i], HIT_MODULE_FORM_FIELD_BASE + i);
+        }
+        if (!g_moduleFormError.empty())
+            UiText(dc, UiR(box.left + 20, box.bottom - 76, box.right - 20, box.bottom - 54),
+                   g_moduleFormError, g_fSmall, CLR_ERROR,
+                   DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
+        UiButton(dc, UiR(box.right - 196, box.bottom - 46, box.right - 108, box.bottom - 14),
+                 L"Cancelar", 0, HIT_MODULE_FORM_CANCEL);
+        UiButton(dc, UiR(box.right - 100, box.bottom - 46, box.right - 20, box.bottom - 14),
+                 L"Guardar", 2, HIT_MODULE_FORM_SAVE);
+        return;
+    }
     int width = std::min(600L, rc.right - rc.left - 32);
-    int height = 114 + count * 62;
+    int height = 152 + count * 62;
     RECT box = UiR((rc.left + rc.right - width) / 2, (rc.top + rc.bottom - height) / 2,
                    (rc.left + rc.right + width) / 2, (rc.top + rc.bottom + height) / 2);
     UiRound(dc, box, CLR_LOW, CLR_OUTLINE, 6);
@@ -3769,6 +4403,10 @@ static void UiDrawModuleForm(HDC dc, RECT rc) {
                g_moduleFormValues[i], HIT_MODULE_FORM_FIELD_BASE + i);
         y += 62;
     }
+    if (!g_moduleFormError.empty())
+        UiText(dc, UiR(box.left + 20, box.bottom - 76, box.right - 20, box.bottom - 54),
+               g_moduleFormError, g_fSmall, CLR_ERROR,
+               DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
     UiButton(dc, UiR(box.right - 196, box.bottom - 46, box.right - 108, box.bottom - 14),
              L"Cancelar", 0, HIT_MODULE_FORM_CANCEL);
     UiButton(dc, UiR(box.right - 100, box.bottom - 46, box.right - 20, box.bottom - 14),
@@ -4093,9 +4731,10 @@ static void UiPaint(HWND hwnd) {
         UiDrawNewClientForm(mem, rc);
     } else if (g_inventoryOpen) UiDrawInventoryPicker(mem, rc);
     else if (g_configOpen) UiDrawConfig(mem, rc);
-    else if (g_moduleFormOpen) UiDrawModuleForm(mem, rc);
+    else if (g_moduleFormOpen && (!g_moduleFormOwner || g_moduleFormOwner == hwnd)) UiDrawModuleForm(mem, rc);
     else if (!g_toastText.empty() && GetTickCount64() < g_toastUntil) UiDrawToast(mem, rc);
-    if (!g_newClientOpen && !g_inventoryOpen && !g_configOpen && !g_moduleFormOpen && g_activeTab == 0 &&
+    if (!g_newClientOpen && !g_inventoryOpen && !g_configOpen &&
+        (!g_moduleFormOpen || (g_moduleFormOwner && g_moduleFormOwner != hwnd)) && g_activeTab == 0 &&
         g_legacyCartHoverRow >= -2 &&
         GetTickCount64() - g_legacyCartHoverSince >= 500 &&
         (g_toastText.empty() || GetTickCount64() >= g_toastUntil))
@@ -4109,9 +4748,10 @@ static void UiPaint(HWND hwnd) {
 }
 
 static void UiSetTab(int tab) {
-    g_activeTab = std::max(0, std::min(13, tab));
+    g_activeTab = std::max(0, std::min(15, tab));
     g_scroll = 0;
     g_focusEdit = 0;
+    if (g_activeTab == 15) RefreshAuxiliaryData();
     PushState();
 }
 
@@ -4123,7 +4763,7 @@ static void UiHotkey(int key) {
     else if (key == 3) { UiSetTab(3); g_focusEdit = HIT_EDIT_CLIENT_SEARCH; InvalidateRect(g_hwnd, nullptr, FALSE); }
     else if (key == 4) { UiSetTab(0); g_focusEdit = HIT_EDIT_DESCUENTO; Notify(L"Bonificación: ingresá el monto y presioná Enter.", "warn"); }
     else if (key == 5) IntentarSincronizar(false);
-    else if (key == 6) UiSetTab((g_activeTab + 1) % 14);
+    else if (key == 6) UiSetTab((g_activeTab + 1) % 16);
     else if (key == 9) { UiApplyDescuento(); if (g_cart.empty()) Notify(L"El carrito está vacío.", "warn"); else Checkout("COBRADA"); }
     else if (key == 12) UiSetTab(1);
 }
@@ -4282,11 +4922,139 @@ static void UiConfigSave() {
     Notify(L"Configuración de nube guardada.", "");
 }
 
+static void UiOpenSellerLedger(int id) {
+    auto seller = std::find_if(g_vendedores.begin(), g_vendedores.end(),
+        [id](const VendedorRow& item) { return item.id == id; });
+    if (seller == g_vendedores.end()) return;
+    g_auxKind = 1;
+    g_auxSearch = seller->nombre;
+    g_auxSelectedRow = -1;
+    RefreshAuxiliaryData();
+    OpenModuleWindow(15);
+}
+
+static void UiOpenClientLedger(int id) {
+    auto client = std::find_if(g_clients.begin(), g_clients.end(),
+        [id](const ClientRow& item) { return item.id == id; });
+    if (client == g_clients.end()) return;
+    g_auxKind = 0;
+    g_auxSearch = client->nombre;
+    g_auxSelectedRow = -1;
+    RefreshAuxiliaryData();
+    OpenModuleWindow(15);
+}
+
+static void UiOpenProviderLedger(int id) {
+    auto provider = std::find_if(g_proveedores.begin(), g_proveedores.end(),
+        [id](const ProveedorRow& item) { return item.id == id; });
+    if (provider == g_proveedores.end()) return;
+    g_auxKind = 2;
+    g_auxSearch = provider->nombre;
+    g_auxSelectedRow = -1;
+    RefreshAuxiliaryData();
+    OpenModuleWindow(15);
+}
+
+static void UiOpenProviderOrders(int id) {
+    g_selectedProviderId = id;
+    g_moduleOrderProviderId = id;
+    OpenModuleWindow(6);
+}
+
+static bool UiDeleteProvider(int id) {
+    sqlite3_stmt* st = nullptr;
+    const char* sql =
+        "SELECT (SELECT COUNT(*) FROM productos_pedidoproveedor WHERE proveedor_id=?) + "
+        "(SELECT COUNT(*) FROM productos_vencimientoproveedor WHERE proveedor_id=?) + "
+        "(SELECT COUNT(*) FROM productos_movimientoproveedor WHERE proveedor_id=?);";
+    if (sqlite3_prepare_v2(g_db, sql, -1, &st, nullptr) != SQLITE_OK) {
+        Notify(sqlite3_errmsg(g_db), "error");
+        return false;
+    }
+    sqlite3_bind_int(st, 1, id);
+    sqlite3_bind_int(st, 2, id);
+    sqlite3_bind_int(st, 3, id);
+    int step = sqlite3_step(st);
+    if (step != SQLITE_ROW) {
+        std::string err = sqlite3_errmsg(g_db);
+        sqlite3_finalize(st);
+        Notify("No se pudieron verificar las relaciones del proveedor: " + err, "error");
+        return false;
+    }
+    int related = sqlite3_column_int(st, 0);
+    sqlite3_finalize(st);
+    if (related > 0) {
+        Notify(L"No se puede eliminar: el proveedor tiene pedidos, vencimientos o movimientos asociados.", "warn");
+        return false;
+    }
+    if (MessageBoxW(g_hwnd, L"¿Eliminar este proveedor?", L"Confirmar baja", MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2) != IDYES)
+        return false;
+    std::string err;
+    if (!ExecSql(("DELETE FROM productos_proveedor WHERE id=" + std::to_string(id) + ";").c_str(), &err)) {
+        Notify(err, "error");
+        return false;
+    }
+    RefreshData();
+    PushState();
+    InvalidateRect(g_hwnd, nullptr, FALSE);
+    return true;
+}
+
+static void UiDeactivateSeller(int id) {
+    auto seller = std::find_if(g_vendedores.begin(), g_vendedores.end(),
+        [id](const VendedorRow& item) { return item.id == id; });
+    if (seller == g_vendedores.end()) return;
+    bool activate = !seller->activo;
+    const wchar_t* prompt = activate
+        ? L"¿Dar de alta nuevamente a este vendedor?"
+        : L"¿Dar de baja a este vendedor? Se conservarán sus ventas y movimientos.";
+    if (MessageBoxW(g_hwnd, prompt, L"Confirmar acción",
+                    MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2) != IDYES)
+        return;
+    std::string err;
+    if (!ExecSql(("UPDATE productos_vendedor SET activo=" + std::string(activate ? "1" : "0") +
+                  " WHERE id=" + std::to_string(id) + ";").c_str(), &err)) {
+        Notify(err, "error");
+        return;
+    }
+    RefreshData();
+    PushState();
+    InvalidateRect(g_hwnd, nullptr, FALSE);
+}
+
 static void UiOpenModuleForm(int action) {
     if (UiModuleFormFieldCount(action) == 0) return;
     g_moduleFormAction = action;
+    g_moduleFormError.clear();
     for (auto& value : g_moduleFormValues) value.clear();
+    if (action == HIT_EDIT_PROVEEDOR) {
+        auto item = std::find_if(g_proveedores.begin(), g_proveedores.end(),
+            [](const ProveedorRow& provider) { return provider.id == g_selectedProviderId; });
+        if (item == g_proveedores.end()) {
+            Notify(L"Seleccioná un proveedor para modificar.", "warn");
+            return;
+        }
+        g_moduleFormValues[0] = item->nombre;
+        g_moduleFormValues[1] = item->cuit;
+        g_moduleFormValues[2] = item->telefono;
+        g_moduleFormValues[3] = item->email;
+    } else if (action == HIT_EDIT_VENDEDOR) {
+        auto item = std::find_if(g_vendedores.begin(), g_vendedores.end(),
+            [](const VendedorRow& seller) { return seller.id == g_selectedVendedor; });
+        if (item == g_vendedores.end()) {
+            Notify(L"Seleccioná un vendedor para modificar.", "warn");
+            return;
+        }
+        g_moduleFormValues[0] = item->nombre;
+        g_moduleFormValues[1] = item->telefono;
+        g_moduleFormValues[2] = std::to_wstring(item->comision);
+    }
+    if (action == HIT_ADD_AUX_MOVEMENT) {
+        g_moduleFormValues[1] = L"CARGO";
+        g_moduleFormValues[4] = ToWide(FechaIso().substr(0, 10).c_str());
+    }
     g_moduleFormOpen = true;
+    g_moduleFormOwner = g_hwnd;
     g_focusEdit = HIT_MODULE_FORM_FIELD_BASE;
     InvalidateRect(g_hwnd, nullptr, FALSE);
 }
@@ -4310,18 +5078,509 @@ static bool UiFindProviderId(const std::wstring& name, int& id) {
     return found;
 }
 
+static bool UiFindAuxEntityId(const std::wstring& name, int& id) {
+    const char* sql = nullptr;
+    if (g_auxKind == 0) {
+        sql = "SELECT MIN(id), COUNT(*) FROM productos_cliente "
+              "WHERE trim(COALESCE(apellidos,'') || ', ' || COALESCE(nombre,''))=? COLLATE NOCASE;";
+    } else if (g_auxKind == 1) {
+        sql = "SELECT MIN(id), COUNT(*) FROM productos_vendedor WHERE nombre=? COLLATE NOCASE;";
+    } else if (g_auxKind == 2) {
+        sql = "SELECT MIN(id), COUNT(*) FROM productos_proveedor WHERE nombre=? COLLATE NOCASE;";
+    } else {
+        return false;
+    }
+
+    sqlite3_stmt* st = nullptr;
+    if (sqlite3_prepare_v2(g_db, sql, -1, &st, nullptr) != SQLITE_OK) return false;
+    BindText(st, 1, ToUtf8(name));
+    bool found = false;
+    if (sqlite3_step(st) == SQLITE_ROW && sqlite3_column_int(st, 1) == 1) {
+        id = sqlite3_column_int(st, 0);
+        found = id > 0;
+    }
+    sqlite3_finalize(st);
+    return found;
+}
+
+static std::wstring UiTrim(std::wstring value) {
+    size_t first = value.find_first_not_of(L" \t\r\n");
+    if (first == std::wstring::npos) return L"";
+    size_t last = value.find_last_not_of(L" \t\r\n");
+    return value.substr(first, last - first + 1);
+}
+
+static bool UiValidIsoDate(const std::wstring& value) {
+    if (value.size() != 10 || value[4] != L'-' || value[7] != L'-') return false;
+    for (size_t i = 0; i < value.size(); ++i)
+        if (i != 4 && i != 7 && (value[i] < L'0' || value[i] > L'9')) return false;
+    int year = std::stoi(value.substr(0, 4));
+    int month = std::stoi(value.substr(5, 2));
+    int day = std::stoi(value.substr(8, 2));
+    if (year < 1 || month < 1 || month > 12) return false;
+    const int monthDays[] = { 31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31 };
+    int maxDay = monthDays[month - 1];
+    bool leapYear = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
+    if (month == 2 && leapYear) ++maxDay;
+    return day >= 1 && day <= maxDay;
+}
+
+static bool UiFindUniqueCatalogId(const char* table, const std::wstring& name, int& id) {
+    std::string sql = std::string("SELECT MIN(id), COUNT(*) FROM ") + table +
+        " WHERE nombre=? COLLATE NOCASE;";
+    sqlite3_stmt* st = nullptr;
+    if (sqlite3_prepare_v2(g_db, sql.c_str(), -1, &st, nullptr) != SQLITE_OK) return false;
+    BindText(st, 1, ToUtf8(name));
+    bool found = false;
+    if (sqlite3_step(st) == SQLITE_ROW && sqlite3_column_int(st, 1) == 1) {
+        id = sqlite3_column_int(st, 0);
+        found = id > 0;
+    }
+    sqlite3_finalize(st);
+    return found;
+}
+
+static void UiSaveProductForm() {
+    for (int i = 0; i < 12; ++i) g_moduleFormValues[i] = UiTrim(g_moduleFormValues[i]);
+    double price = 0, cost = 0, stockValue = 0;
+    std::wstring calce = g_moduleFormValues[4];
+    std::transform(calce.begin(), calce.end(), calce.begin(),
+                   [](wchar_t ch) { return (wchar_t)towupper(ch); });
+    const wchar_t* calces[] = { L"RECTO", L"SEMICHUPIN", L"CHUPIN", L"HOLGADO", L"PINZADO" };
+    const bool validCalce = std::find(std::begin(calces), std::end(calces), calce) != std::end(calces);
+    if (std::any_of(g_moduleFormValues, g_moduleFormValues + 9,
+                    [](const std::wstring& value) { return value.empty(); })) {
+        g_moduleFormError = L"Completá código, nombre, descripción, marca, calce, corte, tipo, color y talle.";
+    } else if (!validCalce) {
+        g_moduleFormError = L"Calce válido: RECTO, SEMICHUPIN, CHUPIN, HOLGADO o PINZADO.";
+    } else if (!UiParseFormNumber(9, price) || price < 0 ||
+               !UiParseFormNumber(10, cost) || cost < 0 ||
+               !UiParseFormNumber(11, stockValue) || std::floor(stockValue) != stockValue ||
+               stockValue < 0 || stockValue > 1000000) {
+        g_moduleFormError = L"Precio y costo deben ser válidos; el stock debe ser entero entre 0 y 1.000.000.";
+    } else {
+        const std::string code = ToUtf8(g_moduleFormValues[0]);
+        const std::string name = ToUtf8(g_moduleFormValues[1]);
+        const std::string description = ToUtf8(g_moduleFormValues[2]);
+        int brandId = 0, styleId = 0, typeId = 0, colorId = 0, sizeId = 0;
+        if (code.size() > 50 || name.size() > 200) {
+            g_moduleFormError = L"El código admite hasta 50 caracteres y el nombre hasta 200.";
+        } else if (!UiFindUniqueCatalogId("productos_marca", g_moduleFormValues[3], brandId) ||
+                   !UiFindUniqueCatalogId("productos_estilo", g_moduleFormValues[5], styleId) ||
+                   !UiFindUniqueCatalogId("productos_tipo", g_moduleFormValues[6], typeId) ||
+                   !UiFindUniqueCatalogId("productos_color", g_moduleFormValues[7], colorId) ||
+                   !UiFindUniqueCatalogId("productos_talle", g_moduleFormValues[8], sizeId)) {
+            g_moduleFormError = L"Marca, corte, tipo, color y talle deben coincidir con un registro único del catálogo.";
+        } else {
+            sqlite3_stmt* st = nullptr;
+            if (sqlite3_prepare_v2(g_db, "SELECT 1 FROM productos_producto WHERE codigo=? COLLATE NOCASE LIMIT 1;",
+                                   -1, &st, nullptr) != SQLITE_OK) {
+                g_moduleFormError = ToWide(sqlite3_errmsg(g_db));
+            } else {
+                BindText(st, 1, code);
+                bool exists = sqlite3_step(st) == SQLITE_ROW;
+                sqlite3_finalize(st);
+                if (exists) {
+                    g_moduleFormError = L"Ya existe un producto con ese código.";
+                } else {
+                    std::string err;
+                    if (!ExecSql("BEGIN TRANSACTION;", &err)) {
+                        g_moduleFormError = ToWide(err.c_str());
+                    } else {
+                        const bool hasCost = ColumnExists("productos_producto", "costo_actual");
+                        const char* sqlWithCost =
+                            "INSERT INTO productos_producto "
+                            "(codigo,nombre,descripcion,precio,costo_actual,marca_id,calce,estilo_id,tipo_id,esta_activo,created_at,updated_at) "
+                            "VALUES (?,?,?,?,?,?,?,?,?,1,datetime('now','localtime'),datetime('now','localtime'));";
+                        const char* sqlWithoutCost =
+                            "INSERT INTO productos_producto "
+                            "(codigo,nombre,descripcion,precio,marca_id,calce,estilo_id,tipo_id,esta_activo,created_at,updated_at) "
+                            "VALUES (?,?,?,?,?,?,?, ?,1,datetime('now','localtime'),datetime('now','localtime'));";
+                        const char* sql = hasCost ? sqlWithCost : sqlWithoutCost;
+                        bool ok = sqlite3_prepare_v2(g_db, sql, -1, &st, nullptr) == SQLITE_OK;
+                        sqlite3_int64 productId = 0;
+                        if (!ok) {
+                            err = sqlite3_errmsg(g_db);
+                        } else {
+                            int i = 1;
+                            BindText(st, i++, code); BindText(st, i++, name); BindText(st, i++, description);
+                            sqlite3_bind_double(st, i++, price);
+                            if (hasCost) sqlite3_bind_double(st, i++, cost);
+                            sqlite3_bind_int(st, i++, brandId); BindText(st, i++, ToUtf8(calce));
+                            sqlite3_bind_int(st, i++, styleId); sqlite3_bind_int(st, i++, typeId);
+                            ok = StepDone(st, "No se pudo crear el producto", &err);
+                            st = nullptr;
+                            if (ok) productId = sqlite3_last_insert_rowid(g_db);
+                        }
+                        if (ok) {
+                            if (sqlite3_prepare_v2(g_db,
+                                "INSERT INTO productos_productostock (stock,color_id,talle_id,producto_id) VALUES (?,?,?,?);",
+                                -1, &st, nullptr) != SQLITE_OK) {
+                                err = sqlite3_errmsg(g_db);
+                                ok = false;
+                            } else {
+                                sqlite3_bind_int(st, 1, (int)stockValue);
+                                sqlite3_bind_int(st, 2, colorId); sqlite3_bind_int(st, 3, sizeId);
+                                sqlite3_bind_int64(st, 4, productId);
+                                ok = StepDone(st, "No se pudo crear la variante de stock", &err);
+                                st = nullptr;
+                            }
+                        }
+                        if (ok && !QueueProducto(
+                            code, name, description, price, cost,
+                            ToUtf8(g_moduleFormValues[3]), ToUtf8(calce),
+                            ToUtf8(g_moduleFormValues[5]), ToUtf8(g_moduleFormValues[6]),
+                            ToUtf8(g_moduleFormValues[7]), ToUtf8(g_moduleFormValues[8]),
+                            (int)stockValue)) {
+                            err = "No se pudo poner el producto en la cola de sincronización.";
+                            ok = false;
+                        }
+                        std::string finishError;
+                        if (!ExecSql(ok ? "COMMIT;" : "ROLLBACK;", &finishError)) {
+                            if (ok) ExecSql("ROLLBACK;", nullptr);
+                            ok = false;
+                            if (!err.empty()) err += " ";
+                            err += finishError;
+                        }
+                        if (!ok) {
+                            g_moduleFormError = ToWide(err.c_str());
+                        } else {
+                            g_moduleFormOpen = false;
+                            g_moduleFormOwner = nullptr;
+                            g_moduleFormError.clear();
+                            g_focusEdit = 0;
+                            for (auto& value : g_moduleFormValues) value.clear();
+                            RefreshData();
+                            PushState();
+                            Notify(L"Producto guardado localmente; sincronizando catálogo.", "");
+                            IntentarSincronizar(true);
+                            return;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    InvalidateRect(g_hwnd, nullptr, FALSE);
+}
+
+static void UiAuxiliaryFormSave() {
+    if (g_auxKind < 0 || g_auxKind > 2) return;
+    for (int i = 0; i < 5; ++i) g_moduleFormValues[i] = UiTrim(g_moduleFormValues[i]);
+    int entityId = 0;
+    double amount = 0;
+    std::wstring typeWide = g_moduleFormValues[1];
+    std::transform(typeWide.begin(), typeWide.end(), typeWide.begin(), towupper);
+    const std::string type = ToUtf8(typeWide);
+    const std::string concept = ToUtf8(g_moduleFormValues[2]);
+    const std::wstring& date = g_moduleFormValues[4];
+    if (!UiFindAuxEntityId(g_moduleFormValues[0], entityId)) {
+        g_moduleFormError = L"Indicá un nombre exacto y único de cliente, vendedor o proveedor.";
+    } else if (type != "CARGO" && type != "PAGO") {
+        g_moduleFormError = L"El tipo debe ser CARGO o PAGO.";
+    } else if (concept.empty() || !UiParseFormNumber(3, amount) || amount <= 0) {
+        g_moduleFormError = L"El concepto y un monto mayor que cero son obligatorios.";
+    } else if (!UiValidIsoDate(date)) {
+        g_moduleFormError = L"La fecha debe tener formato AAAA-MM-DD.";
+    } else {
+        const std::string dateTime = ToUtf8(date) + " 12:00:00";
+        const bool payment = type == "PAGO";
+        const char* cashType = g_auxKind == 0 ? "INGRESO" : "EGRESO";
+        const double signedAmount = g_auxKind == 1 && payment ? -amount : amount;
+        const std::string externalId = NewExternalId();
+        const std::string entityType = g_auxKind == 0 ? "cliente" : (g_auxKind == 1 ? "vendedor" : "proveedor");
+        const std::string entityName = ToUtf8(g_moduleFormValues[0]);
+        std::string err;
+        if (externalId.empty()) {
+            g_moduleFormError = L"No se pudo generar el identificador de sincronización.";
+        } else if (!ExecSql("BEGIN TRANSACTION;", &err)) {
+            g_moduleFormError = ToWide(err.c_str());
+        } else {
+            bool ok = true;
+            sqlite3_int64 cashId = 0;
+            sqlite3_stmt* st = nullptr;
+            if (payment) {
+                if (sqlite3_prepare_v2(g_db,
+                    "INSERT INTO productos_movimientocaja "
+                    "(external_id, tipo, concepto, monto, medio_pago, fecha) "
+                    "VALUES (lower(hex(randomblob(16))), ?, ?, ?, 'EFECTIVO', ?);",
+                    -1, &st, nullptr) != SQLITE_OK) {
+                    err = sqlite3_errmsg(g_db);
+                    ok = false;
+                } else {
+                    BindText(st, 1, cashType);
+                    BindText(st, 2, concept);
+                    sqlite3_bind_double(st, 3, amount);
+                    BindText(st, 4, dateTime);
+                    ok = StepDone(st, "No se pudo registrar el movimiento de caja", &err);
+                    st = nullptr;
+                    if (ok) cashId = sqlite3_last_insert_rowid(g_db);
+                }
+            }
+
+            if (ok && g_auxKind == 0) {
+                if (sqlite3_prepare_v2(g_db,
+                    "INSERT INTO productos_movimientocuentacorriente "
+                    "(external_id, cliente_id, fecha, tipo, concepto, monto, cash_movement_id) VALUES (?, ?, ?, ?, ?, ?, ?);",
+                    -1, &st, nullptr) != SQLITE_OK) {
+                    err = sqlite3_errmsg(g_db);
+                    ok = false;
+                } else {
+                    BindText(st, 1, externalId); sqlite3_bind_int(st, 2, entityId); BindText(st, 3, dateTime);
+                    BindText(st, 4, type); BindText(st, 5, concept);
+                    sqlite3_bind_double(st, 6, amount); sqlite3_bind_int64(st, 7, cashId);
+                    ok = StepDone(st, "No se pudo registrar el movimiento del cliente", &err);
+                }
+            } else if (ok && g_auxKind == 1) {
+                if (sqlite3_prepare_v2(g_db,
+                    "INSERT INTO productos_movimientovendedor "
+                    "(external_id, vendedor_id, fecha, concepto, monto, cash_movement_id) VALUES (?, ?, ?, ?, ?, ?);",
+                    -1, &st, nullptr) != SQLITE_OK) {
+                    err = sqlite3_errmsg(g_db);
+                    ok = false;
+                } else {
+                    BindText(st, 1, externalId); sqlite3_bind_int(st, 2, entityId); BindText(st, 3, dateTime);
+                    BindText(st, 4, concept); sqlite3_bind_double(st, 5, signedAmount);
+                    sqlite3_bind_int64(st, 6, cashId);
+                    ok = StepDone(st, "No se pudo registrar el movimiento del vendedor", &err);
+                }
+            } else if (ok) {
+                if (sqlite3_prepare_v2(g_db,
+                    "INSERT INTO productos_movimientoproveedor "
+                    "(external_id, proveedor_id, fecha, tipo, concepto, monto, cash_movement_id) VALUES (?, ?, ?, ?, ?, ?, ?);",
+                    -1, &st, nullptr) != SQLITE_OK) {
+                    err = sqlite3_errmsg(g_db);
+                    ok = false;
+                } else {
+                    BindText(st, 1, externalId); sqlite3_bind_int(st, 2, entityId); BindText(st, 3, dateTime);
+                    BindText(st, 4, type); BindText(st, 5, concept);
+                    sqlite3_bind_double(st, 6, amount); sqlite3_bind_int64(st, 7, cashId);
+                    ok = StepDone(st, "No se pudo registrar el movimiento del proveedor", &err);
+                }
+                if (ok) {
+                    if (sqlite3_prepare_v2(g_db,
+                        "UPDATE productos_proveedor SET saldo=COALESCE(saldo,0)+? WHERE id=?;",
+                        -1, &st, nullptr) != SQLITE_OK) {
+                        err = sqlite3_errmsg(g_db);
+                        ok = false;
+                    } else {
+                        sqlite3_bind_double(st, 1, type == "PAGO" ? -amount : amount);
+                        sqlite3_bind_int(st, 2, entityId);
+                        int rc = sqlite3_step(st);
+                        int changed = sqlite3_changes(g_db);
+                        sqlite3_finalize(st);
+                        st = nullptr;
+                        if (rc != SQLITE_DONE || changed != 1) {
+                            err = rc == SQLITE_DONE ? "No se encontró el proveedor para actualizar su saldo." : sqlite3_errmsg(g_db);
+                            ok = false;
+                        }
+                    }
+                }
+            }
+            if (ok && !QueueCuenta(externalId, entityType, entityName, type, concept, amount, dateTime)) {
+                err = "No se pudo poner el movimiento en la cola de sincronización.";
+                ok = false;
+            }
+            if (ok && payment &&
+                !QueueCaja(FetchExternalId(cashId, "productos_movimientocaja"),
+                           cashType, concept, amount, "EFECTIVO", dateTime)) {
+                err = "No se pudo poner el movimiento de caja en la cola de sincronización.";
+                ok = false;
+            }
+
+            std::string finishError;
+            if (!ExecSql(ok ? "COMMIT;" : "ROLLBACK;", &finishError)) {
+                if (ok) ExecSql("ROLLBACK;", nullptr);
+                ok = false;
+                if (!err.empty()) err += " ";
+                err += finishError;
+            }
+            if (!ok) {
+                g_moduleFormError = ToWide(err.c_str());
+            } else {
+                g_moduleFormOpen = false;
+                g_moduleFormOwner = nullptr;
+                g_moduleFormError.clear();
+                g_focusEdit = 0;
+                for (auto& value : g_moduleFormValues) value.clear();
+                RefreshAuxiliaryData();
+                RefreshData();
+                PushState();
+                Notify(L"Movimiento registrado y agregado a la cola de sincronización.", "");
+                IntentarSincronizar(true);
+                return;
+            }
+        }
+    }
+    InvalidateRect(g_hwnd, nullptr, FALSE);
+}
+
+static void UiAuxiliaryDeleteSelected() {
+    if (g_auxKind < 0 || g_auxKind > 2 || g_auxSelectedRow < 0 ||
+        g_auxSelectedRow >= (int)g_auxIds.size()) {
+        Notify(L"Seleccioná un movimiento de la lista.", "warn");
+        return;
+    }
+    const size_t index = (size_t)g_auxSelectedRow;
+    if (g_auxSaleIds[index] > 0) {
+        Notify(L"Los movimientos originados por una venta no se pueden eliminar desde esta pantalla.", "warn");
+        return;
+    }
+    if (g_auxCashMovementIds[index] > 0) {
+        Notify(L"Este movimiento está vinculado a caja. Conservá el historial; registrá un movimiento inverso para corregirlo.", "warn");
+        return;
+    }
+    const std::string externalId = g_auxExternalIds[index];
+    if (!externalId.empty()) {
+        sqlite3_stmt* check = nullptr;
+        if (sqlite3_prepare_v2(g_db,
+            "SELECT estado FROM pos_sync_queue WHERE external_id=? LIMIT 1;", -1, &check, nullptr) != SQLITE_OK) {
+            Notify(sqlite3_errmsg(g_db), "error");
+            return;
+        }
+        BindText(check, 1, externalId);
+        bool pending = sqlite3_step(check) == SQLITE_ROW && SqlCol(check, 0) != "enviado";
+        sqlite3_finalize(check);
+        if (!pending) {
+            Notify(L"El movimiento ya fue sincronizado o no tiene cola local; no se puede eliminar desde aquí.", "warn");
+            return;
+        }
+    }
+
+    const char* tables[] = {
+        "productos_movimientocuentacorriente",
+        "productos_movimientovendedor",
+        "productos_movimientoproveedor"
+    };
+    std::string sql = std::string("DELETE FROM ") + tables[g_auxKind] + " WHERE id=?;";
+    std::string err;
+    if (!ExecSql("BEGIN TRANSACTION;", &err)) {
+        Notify(err, "error");
+        return;
+    }
+    sqlite3_stmt* st = nullptr;
+    bool ok = true;
+    if (!externalId.empty()) {
+        if (sqlite3_prepare_v2(g_db,
+            "DELETE FROM pos_sync_queue WHERE external_id=?;", -1, &st, nullptr) != SQLITE_OK) {
+            err = sqlite3_errmsg(g_db);
+            ok = false;
+        } else {
+            BindText(st, 1, externalId);
+            ok = StepDone(st, "No se pudo cancelar la sincronización pendiente", &err);
+            st = nullptr;
+        }
+    }
+    if (ok) {
+        if (sqlite3_prepare_v2(g_db, sql.c_str(), -1, &st, nullptr) != SQLITE_OK) {
+            err = sqlite3_errmsg(g_db);
+            ok = false;
+        } else {
+            sqlite3_bind_int64(st, 1, g_auxIds[index]);
+            ok = StepDone(st, "No se pudo eliminar el movimiento", &err);
+            st = nullptr;
+        }
+    }
+    std::string finishError;
+    if (!ExecSql(ok ? "COMMIT;" : "ROLLBACK;", &finishError)) {
+        if (ok) ExecSql("ROLLBACK;", nullptr);
+        ok = false;
+        if (!err.empty()) err += " ";
+        err += finishError;
+    }
+    if (!ok) {
+        Notify(err.empty() ? "No se pudo eliminar el movimiento." : err, "error");
+        return;
+    }
+    g_auxSelectedRow = -1;
+    RefreshAuxiliaryData();
+    RefreshData();
+    PushState();
+    Notify(L"Movimiento eliminado.", "");
+}
+
 static void UiModuleFormSave() {
     const int action = g_moduleFormAction;
+    if (action == HIT_ADD_PRODUCT) {
+        UiSaveProductForm();
+        return;
+    }
     std::string err;
     sqlite3_stmt* st = nullptr;
     bool ok = false;
-    if (action == HIT_ADD_PROVEEDOR) {
+    if (action == HIT_ADD_CATALOG) {
+        static const char* types[] = {
+            "color", "talle", "corte", "tipo", "calce", "marca", "grupo", "categoria"
+        };
+        if (g_syncToken.empty()) {
+            Notify(L"Configurá el token de sincronización para administrar el catálogo.", "warn");
+            return;
+        }
+        std::wstring name = g_moduleFormValues[0];
+        size_t first = name.find_first_not_of(L" \t\r\n");
+        size_t last = name.find_last_not_of(L" \t\r\n");
+        if (first == std::wstring::npos) { Notify(L"El nombre es obligatorio.", "warn"); return; }
+        name = name.substr(first, last - first + 1);
+        std::string payload = "{\"tipo\":\"" + std::string(types[g_catalogKind]) +
+            "\",\"nombre\":\"" + JsonEscape(ToUtf8(name)) + "\"";
+        if (g_catalogKind == 0) {
+            std::wstring hex = g_moduleFormValues[1].empty() ? L"#000000" : g_moduleFormValues[1];
+            if (hex.size() != 7 || hex[0] != L'#' ||
+                !std::all_of(hex.begin() + 1, hex.end(), [](wchar_t ch) { return iswxdigit(ch) != 0; })) {
+                Notify(L"El color debe usar el formato #RRGGBB.", "warn");
+                return;
+            }
+            payload += ",\"hex_code\":\"" + JsonEscape(ToUtf8(hex)) + "\"";
+        } else if (g_catalogKind == 1) {
+            if (g_moduleFormValues[1].empty() || g_moduleFormValues[1].size() > 10) {
+                Notify(L"La abreviatura del talle es obligatoria y admite hasta 10 caracteres.", "warn");
+                return;
+            }
+            payload += ",\"abbreviation\":\"" + JsonEscape(ToUtf8(g_moduleFormValues[1])) + "\"";
+        } else if (g_catalogKind == 5) {
+            payload += ",\"website\":\"" + JsonEscape(ToUtf8(g_moduleFormValues[1])) + "\"";
+        } else if (g_catalogKind == 6) {
+            double discount = 0;
+            if (!g_moduleFormValues[1].empty() &&
+                (!UiParseFormNumber(1, discount) || discount < 0 || discount > 100)) {
+                Notify(L"El descuento debe estar entre 0 y 100%.", "warn");
+                return;
+            }
+            payload += ",\"descuento\":" + Money(discount);
+        } else if (g_catalogKind == 7) {
+            payload += ",\"descripcion\":\"" + JsonEscape(ToUtf8(g_moduleFormValues[1])) + "\"";
+        }
+        payload += "}";
+
+        std::string response;
+        int status = 0;
+        if (!HttpRequest(SyncUrl("/api/sync/catalogo/crear/?format=txt"), "POST", payload, response, status)) {
+            Notify(L"No se pudo conectar con el servidor para guardar el catálogo.", "error");
+            return;
+        }
+        if (status < 200 || status >= 300 || response.rfind("OK|", 0) != 0) {
+            Notify(response.empty() ? ("Error del servidor (" + std::to_string(status) + ").") : response, "error");
+            return;
+        }
+        g_moduleFormOpen = false;
+        g_moduleFormOwner = nullptr;
+        g_focusEdit = 0;
+        for (auto& value : g_moduleFormValues) value.clear();
+        IntentarSincronizar(true);
+        if (g_syncOk) Notify(L"Registro guardado y catálogo sincronizado.", "");
+        else Notify(L"Registro guardado en el servidor; presioná F5 para actualizar el catálogo local.", "warn");
+        return;
+    } else if (action == HIT_ADD_PROVEEDOR || action == HIT_EDIT_PROVEEDOR) {
         if (g_moduleFormValues[0].empty()) { Notify(L"El nombre del proveedor es obligatorio.", "warn"); return; }
-        if (sqlite3_prepare_v2(g_db,
-            "INSERT INTO productos_proveedor (nombre, cuit, telefono, email, saldo) VALUES (?,?,?,?,0);",
-            -1, &st, nullptr) != SQLITE_OK) { Notify(sqlite3_errmsg(g_db), "error"); return; }
+        const char* sql = action == HIT_EDIT_PROVEEDOR
+            ? "UPDATE productos_proveedor SET nombre=?, cuit=?, telefono=?, email=? WHERE id=?;"
+            : "INSERT INTO productos_proveedor (nombre, cuit, telefono, email, saldo) VALUES (?,?,?,?,0);";
+        if (sqlite3_prepare_v2(g_db, sql, -1, &st, nullptr) != SQLITE_OK) {
+            Notify(sqlite3_errmsg(g_db), "error"); return;
+        }
         BindText(st, 1, ToUtf8(g_moduleFormValues[0])); BindText(st, 2, ToUtf8(g_moduleFormValues[1]));
         BindText(st, 3, ToUtf8(g_moduleFormValues[2])); BindText(st, 4, ToUtf8(g_moduleFormValues[3]));
+        if (action == HIT_EDIT_PROVEEDOR) sqlite3_bind_int(st, 5, g_selectedProviderId);
         ok = StepDone(st, "No se pudo guardar el proveedor", &err);
     } else if (action == HIT_ADD_PEDIDO) {
         int providerId = 0;
@@ -4352,16 +5611,20 @@ static void UiModuleFormSave() {
         sqlite3_bind_int(st, 1, providerId); BindText(st, 2, ToUtf8(date));
         BindText(st, 3, ToUtf8(g_moduleFormValues[2])); sqlite3_bind_double(st, 4, amount);
         ok = StepDone(st, "No se pudo guardar el vencimiento", &err);
-    } else if (action == HIT_ADD_VENDEDOR) {
+    } else if (action == HIT_ADD_VENDEDOR || action == HIT_EDIT_VENDEDOR) {
         double commission = 0;
         if (g_moduleFormValues[0].empty() || !UiParseFormNumber(2, commission) || commission < 0 || commission > 100) {
             Notify(L"Indicá un nombre y una comisión entre 0 y 100.", "warn"); return;
         }
-        if (sqlite3_prepare_v2(g_db,
-            "INSERT INTO productos_vendedor (nombre, telefono, comision, activo) VALUES (?,?,?,1);",
-            -1, &st, nullptr) != SQLITE_OK) { Notify(sqlite3_errmsg(g_db), "error"); return; }
+        const char* sql = action == HIT_EDIT_VENDEDOR
+            ? "UPDATE productos_vendedor SET nombre=?, telefono=?, comision=? WHERE id=?;"
+            : "INSERT INTO productos_vendedor (nombre, telefono, comision, activo) VALUES (?,?,?,1);";
+        if (sqlite3_prepare_v2(g_db, sql, -1, &st, nullptr) != SQLITE_OK) {
+            Notify(sqlite3_errmsg(g_db), "error"); return;
+        }
         BindText(st, 1, ToUtf8(g_moduleFormValues[0])); BindText(st, 2, ToUtf8(g_moduleFormValues[1]));
         sqlite3_bind_double(st, 3, commission);
+        if (action == HIT_EDIT_VENDEDOR) sqlite3_bind_int(st, 4, g_selectedVendedor);
         ok = StepDone(st, "No se pudo guardar el vendedor", &err);
     } else if (action == HIT_ADD_TARJETA) {
         double cuotas = 0, recargo = 0;
@@ -4460,10 +5723,14 @@ static void UiModuleFormSave() {
         }
         if (!movementOk) { Notify(err, "error"); return; }
         ok = true;
+    } else if (action == HIT_ADD_AUX_MOVEMENT) {
+        UiAuxiliaryFormSave();
+        return;
     }
 
     if (!ok) { Notify(err.empty() ? "No se pudo guardar el registro." : err, "error"); return; }
     g_moduleFormOpen = false;
+    g_moduleFormOwner = nullptr;
     g_focusEdit = 0;
     for (auto& value : g_moduleFormValues) value.clear();
     RefreshData();
@@ -4509,6 +5776,7 @@ static void UiDispatch(int id, int data) {
         g_cart.clear();
         g_legacyCartSelected = -1;
         g_descuento = 0;
+        g_editRecibido = L"0";
         g_posStep = 0;
         g_clienteId = 0;
         g_legacyClientSearch.clear();
@@ -4561,9 +5829,116 @@ static void UiDispatch(int id, int data) {
     }
     if (id == HIT_LEGACY_CART_BODY) return;
     if (id == HIT_MODULOS_BTN) { g_modulosOpen = !g_modulosOpen; InvalidateRect(g_hwnd, nullptr, FALSE); return; }
-    if (id >= HIT_NAV_BASE && id < HIT_NAV_BASE + 14) { g_modulosOpen = false; UiSetTab(id - HIT_NAV_BASE); return; }
-    if (id == HIT_ADD_PROVEEDOR || id == HIT_ADD_PEDIDO || id == HIT_ADD_VENCIMIENTO ||
-        id == HIT_ADD_VENDEDOR || id == HIT_ADD_TARJETA || id == HIT_ADD_PROMO ||
+    if (id >= HIT_NAV_BASE && id < HIT_NAV_BASE + 16) {
+        int tab = id - HIT_NAV_BASE;
+        g_modulosOpen = false;
+        if (tab == 0) UiSetTab(tab);
+        else {
+            if (tab == 6) g_moduleOrderProviderId = 0;
+            OpenModuleWindow(tab);
+        }
+        return;
+    }
+    if (g_activeTab == 8 && id >= HIT_MODULE_PROVIDER_DELETE_BASE &&
+        id < HIT_MODULE_PROVIDER_DELETE_BASE + 500) {
+        UiDeleteProvider(data);
+        return;
+    }
+    if (g_activeTab == 8 && id >= HIT_MODULE_PROVIDER_EDIT_BASE &&
+        id < HIT_MODULE_PROVIDER_EDIT_BASE + 500) {
+        g_selectedProviderId = data;
+        UiOpenModuleForm(HIT_EDIT_PROVEEDOR);
+        return;
+    }
+    if (g_activeTab == 8 && id >= HIT_MODULE_PROVIDER_LEDGER_BASE &&
+        id < HIT_MODULE_PROVIDER_LEDGER_BASE + 500) {
+        UiOpenProviderLedger(data);
+        return;
+    }
+    if (g_activeTab == 8 && id >= HIT_MODULE_PROVIDER_ROW_BASE &&
+        id < HIT_MODULE_PROVIDER_ROW_BASE + 500) {
+        g_selectedProviderId = data;
+        InvalidateRect(g_hwnd, nullptr, FALSE);
+        return;
+    }
+    if (g_activeTab == 7 && id >= HIT_MODULE_SELLER_DELETE_BASE &&
+        id < HIT_MODULE_SELLER_DELETE_BASE + 500) {
+        UiDeactivateSeller(data);
+        return;
+    }
+    if (g_activeTab == 7 && id >= HIT_MODULE_SELLER_EDIT_BASE &&
+        id < HIT_MODULE_SELLER_EDIT_BASE + 500) {
+        g_selectedVendedor = data;
+        UiOpenModuleForm(HIT_EDIT_VENDEDOR);
+        return;
+    }
+    if (g_activeTab == 7 && id >= HIT_MODULE_SELLER_LEDGER_BASE &&
+        id < HIT_MODULE_SELLER_LEDGER_BASE + 500) {
+        UiOpenSellerLedger(data);
+        return;
+    }
+    if (g_activeTab == 7 && id >= HIT_MODULE_SELLER_ROW_BASE &&
+        id < HIT_MODULE_SELLER_ROW_BASE + 100) {
+        g_selectedVendedor = data;
+        InvalidateRect(g_hwnd, nullptr, FALSE);
+        return;
+    }
+    if (g_activeTab == 3 && id >= HIT_MODULE_CLIENT_ROW_BASE &&
+        id < HIT_MODULE_CLIENT_ROW_BASE + 500) {
+        g_selectedAdminClientId = data;
+        InvalidateRect(g_hwnd, nullptr, FALSE);
+        return;
+    }
+    if (id >= HIT_AUX_TYPE_BASE && id < HIT_AUX_TYPE_BASE + 9) {
+        g_auxKind = id - HIT_AUX_TYPE_BASE;
+        g_auxSelectedRow = -1;
+        RefreshAuxiliaryData();
+        g_scroll = 0;
+        InvalidateRect(g_hwnd, nullptr, FALSE);
+        return;
+    }
+    if (id >= HIT_AUX_SELECT_BASE && id < HIT_AUX_SELECT_BASE + 500) {
+        g_auxSelectedRow = data;
+        InvalidateRect(g_hwnd, nullptr, FALSE);
+        return;
+    }
+    if (id == HIT_EDIT_AUX_SEARCH || id == HIT_EDIT_AUX_DATE_FROM || id == HIT_EDIT_AUX_DATE_TO) {
+        g_focusEdit = id;
+        InvalidateRect(g_hwnd, nullptr, FALSE);
+        return;
+    }
+    if (id == HIT_AUX_FILTER) {
+        if (!UiValidIsoDate(g_auxDateFrom) || !UiValidIsoDate(g_auxDateTo) ||
+            g_auxDateFrom > g_auxDateTo) {
+            Notify(L"Indicá un rango válido en formato AAAA-MM-DD.", "warn");
+            return;
+        }
+        RefreshAuxiliaryData();
+        InvalidateRect(g_hwnd, nullptr, FALSE);
+        return;
+    }
+    if (id == HIT_AUX_DELETE_BASE) {
+        UiAuxiliaryDeleteSelected();
+        return;
+    }
+    if (id >= HIT_CATALOG_TYPE_BASE && id < HIT_CATALOG_TYPE_BASE + 8) {
+        g_catalogKind = id - HIT_CATALOG_TYPE_BASE;
+        RefreshCatalogData();
+        g_scroll = 0;
+        InvalidateRect(g_hwnd, nullptr, FALSE);
+        return;
+    }
+    if (id == HIT_ADD_CATALOG) {
+        UiOpenModuleForm(HIT_ADD_CATALOG);
+        return;
+    }
+    if (id == HIT_ADD_AUX_MOVEMENT) {
+        UiOpenModuleForm(HIT_ADD_AUX_MOVEMENT);
+        return;
+    }
+    if (id == HIT_ADD_PRODUCT || id == HIT_ADD_PROVEEDOR || id == HIT_EDIT_PROVEEDOR ||
+        id == HIT_ADD_PEDIDO || id == HIT_ADD_VENCIMIENTO ||
+        id == HIT_ADD_VENDEDOR || id == HIT_EDIT_VENDEDOR || id == HIT_ADD_TARJETA || id == HIT_ADD_PROMO ||
         id == HIT_ADD_RUBRO || id == HIT_ADD_MOV_STOCK) {
         UiOpenModuleForm(id);
         return;
@@ -4578,6 +5953,7 @@ static void UiDispatch(int id, int data) {
     if (id == HIT_MODULE_FORM_SAVE) { UiModuleFormSave(); return; }
     if (id == HIT_MODULE_FORM_CANCEL) {
         g_moduleFormOpen = false;
+        g_moduleFormOwner = nullptr;
         g_focusEdit = 0;
         InvalidateRect(g_hwnd, nullptr, FALSE);
         return;
@@ -4601,7 +5977,7 @@ static void UiDispatch(int id, int data) {
     if (id == HIT_CONFIG_SAVE) { UiConfigSave(); return; }
     if (id == HIT_CONFIG_CANCEL) { g_configOpen = false; InvalidateRect(g_hwnd, nullptr, FALSE); return; }
     if (id >= HIT_HOTKEY_BASE && id <= HIT_HOTKEY_BASE + 6) { UiHotkey(id - HIT_HOTKEY_BASE); return; }
-    if (id >= HIT_MODULE_FORM_FIELD_BASE && id < HIT_MODULE_FORM_FIELD_BASE + 5) {
+    if (id >= HIT_MODULE_FORM_FIELD_BASE && id < HIT_MODULE_FORM_FIELD_BASE + 12) {
         g_focusEdit = id;
         InvalidateRect(g_hwnd, nullptr, FALSE);
         return;
@@ -4620,12 +5996,13 @@ static void UiDispatch(int id, int data) {
         g_cart.clear();
         g_legacyCartSelected = -1;
         g_descuento = 0;
+        g_editRecibido = L"0";
         g_ventaActiva = false;
         PushState();
         return;
     }
-    if (id == HIT_ACTION_STOCK) { UiSetTab(2); return; }
-    if (id == HIT_ACTION_CLIENT) { UiSetTab(3); return; }
+    if (id == HIT_ACTION_STOCK) { OpenModuleWindow(2); return; }
+    if (id == HIT_ACTION_CLIENT) { OpenModuleWindow(3); return; }
     if ((id == HIT_EDIT_SKU || id == HIT_EDIT_QTY) && !g_ventaActiva) {
         Notify(L"Presioná NUEVA para iniciar una factura.", "warn");
         return;
@@ -4644,12 +6021,23 @@ static void UiDispatch(int id, int data) {
     if (id >= HIT_PRODUCT_BASE && id < HIT_PRODUCT_BASE + 400) { SelectProduct(data); return; }
     if (id >= HIT_CART_MINUS_BASE && id < HIT_CART_MINUS_BASE + 60) { ChangeCartQty((size_t)(id - HIT_CART_MINUS_BASE), -1); return; }
     if (id >= HIT_CART_PLUS_BASE && id < HIT_CART_PLUS_BASE + 60) { ChangeCartQty((size_t)(id - HIT_CART_PLUS_BASE), 1); return; }
-    if (id >= HIT_PAY_BASE && id < HIT_PAY_BASE + 4) {
-        const char* pays[4] = { "EFECTIVO", "CREDITO", "MP", "CTA_CTE" };
-        g_pago = pays[id - HIT_PAY_BASE]; PushState(); return;
+    if (id >= HIT_PAY_BASE && id < HIT_PAY_BASE + 5) {
+        const char* pays[5] = { "EFECTIVO", "CREDITO", "DEBITO", "MP", "CTA_CTE" };
+        int payment = id - HIT_PAY_BASE;
+        g_pago = pays[payment];
+        if (payment != 0 && g_focusEdit == HIT_EDIT_RECIBIDO) g_focusEdit = 0;
+        PushState();
+        if (payment >= 1 && payment <= 3)
+            Notify("La pasarela de tarjeta/QR no está integrada en este ejecutable; al cobrar, la venta no se marcará como pagada.", "warn");
+        return;
     }
     if (id >= HIT_CLIENT_ASSIGN_BASE && id < HIT_CLIENT_ASSIGN_BASE + 200) {
         if (data > 0) {
+            if (g_moduleWindowTabs.find(g_hwnd) != g_moduleWindowTabs.end()) {
+                g_selectedAdminClientId = data;
+                UiOpenClientLedger(data);
+                return;
+            }
             g_clienteId = data;
             UiSetTab(0);
             Notify(L"Cliente asignado al comprobante.", "");
@@ -4673,13 +6061,16 @@ static std::wstring* UiFocusString(int id) {
     if (id == HIT_EDIT_CFG_URL) return &g_editCfgUrl;
     if (id == HIT_EDIT_CFG_TOKEN) return &g_editCfgToken;
     if (id == HIT_EDIT_DESCUENTO) return &g_editDescuento;
-    if (id >= HIT_MODULE_FORM_FIELD_BASE && id < HIT_MODULE_FORM_FIELD_BASE + 5)
+    if (id == HIT_EDIT_AUX_SEARCH) return &g_auxSearch;
+    if (id == HIT_EDIT_AUX_DATE_FROM) return &g_auxDateFrom;
+    if (id == HIT_EDIT_AUX_DATE_TO) return &g_auxDateTo;
+    if (id >= HIT_MODULE_FORM_FIELD_BASE && id < HIT_MODULE_FORM_FIELD_BASE + 12)
         return &g_moduleFormValues[id - HIT_MODULE_FORM_FIELD_BASE];
     return nullptr;
 }
 
 static bool UiCharAllowed(int id, wchar_t ch) {
-    if (id >= HIT_MODULE_FORM_FIELD_BASE && id < HIT_MODULE_FORM_FIELD_BASE + 5) {
+    if (id >= HIT_MODULE_FORM_FIELD_BASE && id < HIT_MODULE_FORM_FIELD_BASE + 12) {
         int field = id - HIT_MODULE_FORM_FIELD_BASE;
         if (UiModuleFormNumericField(g_moduleFormAction, field))
             return iswdigit(ch) || ch == L',' || ch == L'.' || ch == L'-';
@@ -4788,6 +6179,17 @@ static void UiOnChar(HWND, WPARAM wp) {
         else if (g_focusEdit == HIT_EDIT_EXP_CONCEPTO || g_focusEdit == HIT_EDIT_EXP_MONTO) UiExpense();
         else if (g_focusEdit == HIT_EDIT_CFG_URL) { g_focusEdit = HIT_EDIT_CFG_TOKEN; InvalidateRect(g_hwnd, nullptr, FALSE); }
         else if (g_focusEdit == HIT_EDIT_CFG_TOKEN) UiConfigSave();
+        else if (g_focusEdit == HIT_EDIT_AUX_SEARCH || g_focusEdit == HIT_EDIT_AUX_DATE_FROM ||
+                 g_focusEdit == HIT_EDIT_AUX_DATE_TO) {
+            if (g_focusEdit == HIT_EDIT_AUX_DATE_FROM || g_focusEdit == HIT_EDIT_AUX_DATE_TO) {
+                if (!UiValidIsoDate(g_auxDateFrom) || !UiValidIsoDate(g_auxDateTo) ||
+                    g_auxDateFrom > g_auxDateTo) {
+                    Notify(L"Indicá un rango válido en formato AAAA-MM-DD.", "warn");
+                    return;
+                }
+            }
+            RefreshAuxiliaryData();
+        }
     } else if (UiCharAllowed(g_focusEdit, ch)) {
         s->push_back(ch);
         if (g_focusEdit == HIT_EDIT_LEGACY_PRODUCT_SEARCH) UiLegacySearchChanged();
@@ -4890,6 +6292,7 @@ static void UiOnKeyDown(HWND, WPARAM wp) {
     if (g_moduleFormOpen) {
         if (wp == VK_ESCAPE) {
             g_moduleFormOpen = false;
+            g_moduleFormOwner = nullptr;
             g_focusEdit = 0;
             InvalidateRect(g_hwnd, nullptr, FALSE);
         }
@@ -4990,6 +6393,14 @@ static void UiShutdown() {
 
 #define WM_APP_SYNC (WM_APP + 1)
 
+static bool UiRedirectToModuleFormOwner(HWND hwnd) {
+    if (g_moduleFormOpen && g_moduleFormOwner && g_moduleFormOwner != hwnd) {
+        SetForegroundWindow(g_moduleFormOwner);
+        return true;
+    }
+    return false;
+}
+
 static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     switch (msg) {
     case WM_CREATE:
@@ -5024,10 +6435,18 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             InvalidateRect(hwnd, nullptr, FALSE);
         }
         return 0;
-    case WM_LBUTTONDOWN: UiOnLButtonDown(hwnd, lp); return 0;
-    case WM_RBUTTONDOWN: UiOnRButtonDown(hwnd, lp); return 0;
-    case WM_CHAR: UiOnChar(hwnd, wp); return 0;
-    case WM_KEYDOWN: UiOnKeyDown(hwnd, wp); return 0;
+    case WM_LBUTTONDOWN:
+        if (!UiRedirectToModuleFormOwner(hwnd)) UiOnLButtonDown(hwnd, lp);
+        return 0;
+    case WM_RBUTTONDOWN:
+        if (!UiRedirectToModuleFormOwner(hwnd)) UiOnRButtonDown(hwnd, lp);
+        return 0;
+    case WM_CHAR:
+        if (!UiRedirectToModuleFormOwner(hwnd)) UiOnChar(hwnd, wp);
+        return 0;
+    case WM_KEYDOWN:
+        if (!UiRedirectToModuleFormOwner(hwnd)) UiOnKeyDown(hwnd, wp);
+        return 0;
     case WM_MOUSEWHEEL:
         if (g_inventoryOpen) {
             int delta = (int)(short)HIWORD(wp) / WHEEL_DELTA;
@@ -5070,6 +6489,313 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         return 0;
     default: return DefWindowProcW(hwnd, msg, wp, lp);
     }
+}
+
+struct ModuleContextSnapshot {
+    HWND hwnd = nullptr;
+    int tab = 0;
+    int scroll = 0;
+    int focus = 0;
+    std::vector<HitRegion> hits;
+};
+
+static ModuleContextSnapshot UiActivateModuleContext(HWND hwnd) {
+    ModuleContextSnapshot snapshot;
+    snapshot.hwnd = g_hwnd;
+    snapshot.tab = g_activeTab;
+    snapshot.scroll = g_scroll;
+    snapshot.focus = g_focusEdit;
+    snapshot.hits = std::move(g_hits);
+    g_hwnd = hwnd;
+    g_activeTab = g_moduleWindowTabs[hwnd];
+    g_scroll = g_moduleWindowScroll[hwnd];
+    g_focusEdit = g_moduleWindowFocus[hwnd];
+    g_hits = g_moduleWindowHits[hwnd];
+    return snapshot;
+}
+
+static void UiRestoreModuleContext(HWND hwnd, ModuleContextSnapshot& snapshot) {
+    if (g_moduleWindowTabs.find(hwnd) != g_moduleWindowTabs.end()) {
+        g_moduleWindowHits[hwnd] = std::move(g_hits);
+        g_moduleWindowScroll[hwnd] = g_scroll;
+        g_moduleWindowFocus[hwnd] = g_focusEdit;
+    }
+    g_hits = std::move(snapshot.hits);
+    g_scroll = snapshot.scroll;
+    g_focusEdit = snapshot.focus;
+    g_activeTab = snapshot.tab;
+    g_hwnd = snapshot.hwnd;
+}
+
+static int UiModuleHitAt(HWND hwnd, POINT point) {
+    auto hits = g_moduleWindowHits.find(hwnd);
+    if (hits == g_moduleWindowHits.end()) return HIT_NONE;
+    for (auto it = hits->second.rbegin(); it != hits->second.rend(); ++it)
+        if (UiInside(it->rc, point)) return it->id;
+    return HIT_NONE;
+}
+
+static void UiPaintModuleWindow(HWND hwnd) {
+    ModuleContextSnapshot snapshot = UiActivateModuleContext(hwnd);
+    static const wchar_t* titles[] = {
+        L"", L"Comprobantes", L"Stock e Inventario", L"Clientes", L"Panel",
+        L"Caja", L"Pedidos a Proveedores", L"Vendedores", L"Proveedores",
+        L"Tarjetas", L"Compras y Ventas", L"Promociones", L"Movimientos de Stock",
+        L"Resumen de Caja", L"Catálogo", L"Cuentas y Reportes"
+    };
+    static const wchar_t* hints[] = {
+        L"", L"Escape: cerrar", L"Escape: cerrar", L"Doble clic o F9: cuenta corriente",
+        L"Escape: cerrar", L"Insert: rubro", L"Insert: nuevo pedido", L"Insert: alta · Backspace: modificar · Delete: baja/alta · F9: movimientos · clic derecho",
+        L"Insert: alta · Backspace: modificar · Delete: baja · F8: siguiente pendiente · F9: pedidos · F11: inventario · clic derecho",
+        L"Insert: nuevo plan", L"Escape: cerrar", L"Insert: nueva promoción",
+        L"Insert: movimiento", L"Escape: cerrar", L"Insert: nuevo · Escape: cerrar",
+        L"Insert: movimiento · Escape: cerrar"
+    };
+    PAINTSTRUCT ps;
+    HDC dc = BeginPaint(hwnd, &ps);
+    RECT rc;
+    GetClientRect(hwnd, &rc);
+    if (rc.right > 0 && rc.bottom > 0) {
+        HDC mem = CreateCompatibleDC(dc);
+        HBITMAP bmp = CreateCompatibleBitmap(dc, rc.right, rc.bottom);
+        HGDIOBJ old = SelectObject(mem, bmp);
+        UiFill(mem, rc, CLR_BG);
+        UiFill(mem, UiR(0, 0, rc.right, 42), CLR_LOW);
+        UiText(mem, UiR(16, 0, rc.right - 16, 42), L"Carlo Magno  /  " +
+               std::wstring(titles[g_activeTab]), g_fTitle, CLR_GOLD,
+               DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+        UiText(mem, UiR(rc.right / 2, 0, rc.right - 16, 42), hints[g_activeTab], g_fHint,
+               CLR_MUTED, DT_RIGHT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
+        RECT area = UiR(0, 42, rc.right, rc.bottom);
+        if (g_moduleFormOpen && g_moduleFormOwner == hwnd) {
+            g_hits.clear();
+            UiDrawModuleForm(mem, rc);
+        } else if (g_activeTab == 4) {
+            UiDrawDashboard(mem, area);
+        } else {
+            UiDrawSimpleTables(mem, area);
+        }
+        if (!g_toastText.empty() && GetTickCount64() < g_toastUntil)
+            UiDrawToast(mem, rc);
+        BitBlt(dc, 0, 0, rc.right, rc.bottom, mem, 0, 0, SRCCOPY);
+        SelectObject(mem, old);
+        DeleteObject(bmp);
+        DeleteDC(mem);
+    }
+    EndPaint(hwnd, &ps);
+    UiRestoreModuleContext(hwnd, snapshot);
+}
+
+static void UiModuleOpenAction(int tab) {
+    switch (tab) {
+    case 2: UiOpenModuleForm(HIT_ADD_PRODUCT); break;
+    case 5: UiOpenModuleForm(HIT_ADD_RUBRO); break;
+    case 6: UiOpenModuleForm(HIT_ADD_PEDIDO); break;
+    case 7: UiOpenModuleForm(HIT_ADD_VENDEDOR); break;
+    case 8: UiOpenModuleForm(HIT_ADD_PROVEEDOR); break;
+    case 9: UiOpenModuleForm(HIT_ADD_TARJETA); break;
+    case 11: UiOpenModuleForm(HIT_ADD_PROMO); break;
+    case 12: UiOpenModuleForm(HIT_ADD_MOV_STOCK); break;
+    case 14: UiOpenModuleForm(HIT_ADD_CATALOG); break;
+    case 15:
+        if (g_auxKind <= 2) UiOpenModuleForm(HIT_ADD_AUX_MOVEMENT);
+        break;
+    default: break;
+    }
+}
+
+static void UiSelectNextProviderWithPendingOrder() {
+    sqlite3_stmt* st = nullptr;
+    const char* sql =
+        "SELECT id FROM productos_proveedor WHERE id IN ("
+        "SELECT proveedor_id FROM productos_pedidoproveedor "
+        "WHERE lower(estado) NOT IN ('recibido','cancelado')) "
+        "ORDER BY CASE WHEN id>? THEN 0 ELSE 1 END, id LIMIT 1;";
+    if (sqlite3_prepare_v2(g_db, sql, -1, &st, nullptr) != SQLITE_OK) {
+        Notify(sqlite3_errmsg(g_db), "error");
+        return;
+    }
+    sqlite3_bind_int(st, 1, g_selectedProviderId);
+    bool found = sqlite3_step(st) == SQLITE_ROW;
+    if (found) g_selectedProviderId = sqlite3_column_int(st, 0);
+    sqlite3_finalize(st);
+    if (!found) Notify(L"No hay pedidos pendientes de proveedores.", "warn");
+    else InvalidateRect(g_hwnd, nullptr, FALSE);
+}
+
+static LRESULT CALLBACK ModuleWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+    switch (msg) {
+    case WM_NCCREATE: {
+        const CREATESTRUCTW* create = reinterpret_cast<const CREATESTRUCTW*>(lp);
+        int tab = (int)(INT_PTR)create->lpCreateParams;
+        g_moduleWindowTabs[hwnd] = tab;
+        g_moduleWindowHits[hwnd] = {};
+        g_moduleWindowScroll[hwnd] = 0;
+        g_moduleWindowFocus[hwnd] = 0;
+        return TRUE;
+    }
+    case WM_PAINT:
+        UiPaintModuleWindow(hwnd);
+        return 0;
+    case WM_ERASEBKGND:
+        return 1;
+    case WM_SIZE:
+        InvalidateRect(hwnd, nullptr, FALSE);
+        return 0;
+    case WM_LBUTTONDOWN: {
+        if (UiRedirectToModuleFormOwner(hwnd)) return 0;
+        ModuleContextSnapshot snapshot = UiActivateModuleContext(hwnd);
+        UiOnLButtonDown(hwnd, lp);
+        UiRestoreModuleContext(hwnd, snapshot);
+        return 0;
+    }
+    case WM_LBUTTONDBLCLK: {
+        if (UiRedirectToModuleFormOwner(hwnd)) return 0;
+        POINT point{ LOWORD(lp), HIWORD(lp) };
+        int hit = UiModuleHitAt(hwnd, point);
+        ModuleContextSnapshot snapshot = UiActivateModuleContext(hwnd);
+        int tab = g_activeTab;
+        int selected = -1;
+        for (auto it = g_hits.rbegin(); it != g_hits.rend(); ++it) {
+            if (UiInside(it->rc, point)) { selected = it->data; break; }
+        }
+        if (tab == 7 && hit >= HIT_MODULE_SELLER_ROW_BASE && hit < HIT_MODULE_SELLER_ROW_BASE + 100)
+            UiOpenSellerLedger(selected);
+        else if (tab == 8 && hit >= HIT_MODULE_PROVIDER_ROW_BASE && hit < HIT_MODULE_PROVIDER_ROW_BASE + 100)
+            UiOpenProviderLedger(selected);
+        else if (tab == 3 && hit >= HIT_MODULE_CLIENT_ROW_BASE && hit < HIT_MODULE_CLIENT_ROW_BASE + 500)
+            UiOpenClientLedger(selected);
+        UiRestoreModuleContext(hwnd, snapshot);
+        return 0;
+    }
+    case WM_RBUTTONDOWN: {
+        if (UiRedirectToModuleFormOwner(hwnd)) return 0;
+        POINT point{ LOWORD(lp), HIWORD(lp) };
+        int hit = UiModuleHitAt(hwnd, point);
+        ModuleContextSnapshot snapshot = UiActivateModuleContext(hwnd);
+        int data = 0;
+        for (auto it = g_hits.rbegin(); it != g_hits.rend(); ++it) {
+            if (UiInside(it->rc, point)) { data = it->data; break; }
+        }
+        if (g_activeTab == 8 && hit >= HIT_MODULE_PROVIDER_ROW_BASE &&
+            hit < HIT_MODULE_PROVIDER_ROW_BASE + 100) {
+            UiOpenProviderOrders(data);
+        } else if (g_activeTab == 7 && hit >= HIT_MODULE_SELLER_ROW_BASE &&
+                   hit < HIT_MODULE_SELLER_ROW_BASE + 100) {
+            UiOpenSellerLedger(data);
+        } else if (g_activeTab == 3 && hit >= HIT_MODULE_CLIENT_ROW_BASE &&
+                   hit < HIT_MODULE_CLIENT_ROW_BASE + 500) {
+            UiOpenClientLedger(data);
+        }
+        UiRestoreModuleContext(hwnd, snapshot);
+        return 0;
+    }
+    case WM_CHAR: {
+        if (UiRedirectToModuleFormOwner(hwnd)) return 0;
+        ModuleContextSnapshot snapshot = UiActivateModuleContext(hwnd);
+        UiOnChar(hwnd, wp);
+        UiRestoreModuleContext(hwnd, snapshot);
+        return 0;
+    }
+    case WM_KEYDOWN: {
+        if (UiRedirectToModuleFormOwner(hwnd)) return 0;
+        ModuleContextSnapshot snapshot = UiActivateModuleContext(hwnd);
+        int tab = g_activeTab;
+        if (wp == VK_ESCAPE && g_moduleFormOpen && g_moduleFormOwner == hwnd) {
+            g_moduleFormOpen = false;
+            g_moduleFormOwner = nullptr;
+            g_focusEdit = 0;
+            InvalidateRect(hwnd, nullptr, FALSE);
+        } else if (g_moduleFormOpen && g_moduleFormOwner == hwnd) {
+            UiOnKeyDown(hwnd, wp);
+        } else if (g_focusEdit != 0) {
+            UiOnKeyDown(hwnd, wp);
+        } else if (wp == VK_ESCAPE) {
+            DestroyWindow(hwnd);
+        } else if (wp == VK_INSERT) {
+            UiModuleOpenAction(tab);
+        } else if (wp == VK_BACK && tab == 8 && g_selectedProviderId > 0) {
+            UiOpenModuleForm(HIT_EDIT_PROVEEDOR);
+        } else if (wp == VK_BACK && tab == 7 && g_selectedVendedor > 0) {
+            UiOpenModuleForm(HIT_EDIT_VENDEDOR);
+        } else if (wp == VK_DELETE && tab == 8 && g_selectedProviderId > 0) {
+            UiDeleteProvider(g_selectedProviderId);
+        } else if (wp == VK_DELETE && tab == 7 && g_selectedVendedor > 0) {
+            UiDeactivateSeller(g_selectedVendedor);
+        } else if (wp == VK_F8 && tab == 8) {
+            UiSelectNextProviderWithPendingOrder();
+        } else if (wp == VK_F9 && tab == 7 && g_selectedVendedor > 0) {
+            UiOpenSellerLedger(g_selectedVendedor);
+        } else if (wp == VK_F9 && tab == 8 && g_selectedProviderId > 0) {
+            UiOpenProviderOrders(g_selectedProviderId);
+        } else if (wp == VK_F9 && tab == 3 && g_selectedAdminClientId > 0) {
+            UiOpenClientLedger(g_selectedAdminClientId);
+        } else if (wp == VK_F11 && tab == 8) {
+            OpenModuleWindow(2);
+        } else if (wp == VK_F5) {
+            IntentarSincronizar(false);
+        } else {
+            UiOnKeyDown(hwnd, wp);
+        }
+        UiRestoreModuleContext(hwnd, snapshot);
+        return 0;
+    }
+    case WM_MOUSEWHEEL: {
+        ModuleContextSnapshot snapshot = UiActivateModuleContext(hwnd);
+        g_scroll = std::max(0, g_scroll - (int)(short)HIWORD(wp) / WHEEL_DELTA * 3);
+        InvalidateRect(hwnd, nullptr, FALSE);
+        UiRestoreModuleContext(hwnd, snapshot);
+        return 0;
+    }
+    case WM_CLOSE:
+        DestroyWindow(hwnd);
+        return 0;
+    case WM_DESTROY:
+        if (g_moduleFormOwner == hwnd) {
+            g_moduleFormOpen = false;
+            g_moduleFormOwner = nullptr;
+            g_focusEdit = 0;
+        }
+        g_moduleWindowTabs.erase(hwnd);
+        g_moduleWindowHits.erase(hwnd);
+        g_moduleWindowScroll.erase(hwnd);
+        g_moduleWindowFocus.erase(hwnd);
+        return 0;
+    default:
+        return DefWindowProcW(hwnd, msg, wp, lp);
+    }
+}
+
+static void OpenModuleWindow(int tab) {
+    tab = std::max(1, std::min(15, tab));
+    for (const auto& entry : g_moduleWindowTabs) {
+        if (entry.second == tab && IsWindow(entry.first)) {
+            ShowWindow(entry.first, SW_RESTORE);
+            SetForegroundWindow(entry.first);
+            InvalidateRect(entry.first, nullptr, FALSE);
+            return;
+        }
+    }
+    static const wchar_t* titles[] = {
+        L"", L"Comprobantes", L"Stock e Inventario", L"Clientes", L"Panel",
+        L"Caja", L"Pedidos a Proveedores", L"Vendedores", L"Proveedores",
+        L"Tarjetas", L"Compras y Ventas", L"Promociones", L"Movimientos de Stock",
+        L"Resumen de Caja", L"Catálogo", L"Cuentas y Reportes"
+    };
+    int width = 1100, height = 760;
+    int screenW = GetSystemMetrics(SM_CXSCREEN), screenH = GetSystemMetrics(SM_CYSCREEN);
+    int x = std::max(0, (screenW - width) / 2);
+    int y = std::max(0, (screenH - height) / 2);
+    HWND window = CreateWindowExW(WS_EX_APPWINDOW, L"CarloMagnoModuleNative",
+        titles[tab], WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN | WS_CLIPSIBLINGS,
+        x, y, width, height, g_mainHwnd ? g_mainHwnd : g_hwnd, nullptr, GetModuleHandleW(nullptr),
+        reinterpret_cast<void*>((INT_PTR)tab));
+    if (!window) {
+        Notify("No se pudo abrir la ventana del módulo.", "error");
+        return;
+    }
+    ShowWindow(window, SW_SHOW);
+    UpdateWindow(window);
 }
 
 int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR lpCmdLine, int nCmdShow) {
@@ -5136,6 +6862,14 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR lpCmdLine, int nCmdShow) {
     wc.lpszClassName = L"CarloMagnoPOSNative";
     wc.hCursor = LoadCursor(nullptr, IDC_ARROW);
     RegisterClassW(&wc);
+    WNDCLASSW moduleClass{};
+    moduleClass.style = CS_DBLCLKS;
+    moduleClass.lpfnWndProc = ModuleWndProc;
+    moduleClass.hInstance = hInst;
+    moduleClass.hbrBackground = (HBRUSH)GetStockObject(BLACK_BRUSH);
+    moduleClass.lpszClassName = L"CarloMagnoModuleNative";
+    moduleClass.hCursor = LoadCursor(nullptr, IDC_ARROW);
+    RegisterClassW(&moduleClass);
 
     DWORD windowStyle = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX |
         WS_MAXIMIZEBOX | WS_BORDER | WS_CLIPCHILDREN | WS_CLIPSIBLINGS;
@@ -5150,6 +6884,7 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR lpCmdLine, int nCmdShow) {
         windowStyle,
         winX, winY, winW, winH, nullptr, nullptr, hInst, nullptr);
     if (!g_hwnd) { sqlite3_close(g_db); CoUninitialize(); return 1; }
+    g_mainHwnd = g_hwnd;
     if (!UiInit()) {
         MessageBoxW(g_hwnd, L"No se pudo iniciar GDI+ para la interfaz nativa.", L"Carlo Magno POS", MB_ICONERROR);
         DestroyWindow(g_hwnd);

@@ -693,6 +693,7 @@ class Venta(models.Model):
         ('CREDITO', 'Tarjeta Crédito'),
         ('TRANSFERENCIA', 'Transferencia'),
         ('MP', 'Mercado Pago'),
+        ('QR', 'QR Mercado Pago'),
         ('CTA_CTE', 'Cuenta Corriente'),
     ]
 
@@ -811,6 +812,7 @@ class Vendedor(models.Model):
 
 
 class MovimientoVendedor(models.Model):
+    external_id = models.UUIDField(null=True, blank=True, unique=True, editable=False)
     vendedor = models.ForeignKey(Vendedor, on_delete=models.CASCADE, related_name='movimientos')
     venta = models.ForeignKey(Venta, on_delete=models.SET_NULL, null=True, blank=True)
     fecha = models.DateTimeField(auto_now_add=True)
@@ -825,6 +827,7 @@ class MovimientoVendedor(models.Model):
 
 class MovimientoCuentaCorriente(models.Model):
     TIPO_CHOICES = [('CARGO', 'Cargo'), ('PAGO', 'Pago')]
+    external_id = models.UUIDField(null=True, blank=True, unique=True, editable=False)
     cliente = models.ForeignKey(Cliente, on_delete=models.CASCADE, related_name='movimientos_ctacte')
     venta = models.ForeignKey(Venta, on_delete=models.SET_NULL, null=True, blank=True)
     fecha = models.DateTimeField(auto_now_add=True)
@@ -840,6 +843,7 @@ class MovimientoCuentaCorriente(models.Model):
 
 class MovimientoProveedor(models.Model):
     TIPO_CHOICES = [('CARGO', 'Cargo'), ('PAGO', 'Pago')]
+    external_id = models.UUIDField(null=True, blank=True, unique=True, editable=False)
     proveedor = models.ForeignKey(Proveedor, on_delete=models.CASCADE, related_name='movimientos')
     fecha = models.DateTimeField(auto_now_add=True)
     tipo = models.CharField(max_length=10, choices=TIPO_CHOICES, default='CARGO')

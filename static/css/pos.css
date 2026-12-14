@@ -122,6 +122,7 @@ html[data-theme="dark"] .pill.warn { color: #fbbf24; }
     display: inline-flex; align-items: center; justify-content: center; gap: 7px;
     transition: transform .15s, box-shadow .15s, background .15s;
 }
+.btn[hidden] { display: none; }
 .btn:hover { transform: translateY(-1px); }
 .btn:active { transform: translateY(0); }
 .btn.primary { background: linear-gradient(135deg, var(--brand), #6366f1); color: #fff; box-shadow: 0 8px 18px rgba(79,70,229,.28); }
@@ -260,6 +261,12 @@ html[data-theme="dark"] .product-media { background: linear-gradient(135deg, #1e
     background: var(--surface); border-radius: 18px; padding: 22px;
     box-shadow: 0 30px 70px rgba(0,0,0,.3);
 }
+.qr-payment-card { width: min(420px, 100%); text-align: center; }
+.qr-payment-card .modal-head { justify-content: center; }
+.qr-payment-card img { display: block; width: min(280px, 100%); margin: 12px auto; }
+.qr-payment-card > strong { display: block; font-size: 24px; color: var(--brand); }
+.qr-payment-card > p[role="status"] { min-height: 24px; }
+.qr-payment-card > small { display: block; margin-bottom: 12px; }
 .modal-head { display: flex; justify-content: space-between; gap: 12px; margin-bottom: 16px; }
 .modal-head h3 { font-size: 17px; }
 .variantes { display: grid; grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); gap: 9px; }

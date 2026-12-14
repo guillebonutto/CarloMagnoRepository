@@ -1,3 +1,5 @@
+import json
+
 from django import forms
 from django.conf import settings
 from django.core.cache import cache
@@ -251,5 +253,11 @@ class IngresoStockPorLectorForm(forms.Form):
             if nombre not in known_calces
         )
         self.fields['calce'].choices = [('', '---------'), *calce_choices]
+        self.fields['talle'].widget.attrs['data-full-names'] = json.dumps(
+            list(
+                self.fields['talle'].queryset.values_list('nombre', flat=True),
+            ),
+            ensure_ascii=False,
+        )
         if 'talle' in self.fields:
             self.fields['talle'].label_from_instance = lambda obj: obj.abbreviation or obj.nombre

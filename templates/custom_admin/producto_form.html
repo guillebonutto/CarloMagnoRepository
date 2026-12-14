@@ -79,7 +79,7 @@
 
 			<div class="form-group">
 				<div class="catalog-field-heading">
-					<label for="{{ form.calce.id_for_label }}">Calce / fit (opcional)</label>
+					<label for="{{ form.calce.id_for_label }}">Calce / fit *</label>
 					<button type="button" class="catalog-quick-add-button" data-catalog-quick-add
 						data-title="Nuevo Calce / fit" data-label="Nombre del calce" data-placeholder="Ej: Bootcut"
 						data-target-select="{{ form.calce.id_for_label }}"
@@ -91,7 +91,7 @@
 
 			<div class="form-group">
 				<div class="catalog-field-heading">
-					<label for="{{ form.estilo.id_for_label }}">Corte (opcional)</label>
+					<label for="{{ form.estilo.id_for_label }}">Corte *</label>
 					<button type="button" class="catalog-quick-add-button" data-catalog-quick-add
 						data-title="Nuevo Corte" data-label="Nombre del corte"
 						data-placeholder="Ej: Clásico, Corte Chino, Slim / Entallado"
@@ -206,12 +206,18 @@
 		const csrfToken = document.querySelector('[name=csrfmiddlewaretoken]').value;
 		let activeTrigger = null;
 		let targetSelect = null;
+		let serverDuplicate = false;
+		let serverDuplicateValue = '';
+		let serverErrorMessage = '';
 
 		function closeModal() {
 			modal.hidden = true;
 			form.reset();
 			error.hidden = true;
 			error.textContent = '';
+			serverDuplicate = false;
+			serverDuplicateValue = '';
+			serverErrorMessage = '';
 			if (activeTrigger) activeTrigger.focus();
 			activeTrigger = null;
 			targetSelect = null;
@@ -226,9 +232,79 @@
 				nameInput.placeholder = trigger.dataset.placeholder;
 				form.dataset.endpoint = trigger.dataset.endpoint;
 				error.hidden = true;
+				error.textContent = '';
+				serverDuplicate = false;
+				serverDuplicateValue = '';
+				serverErrorMessage = '';
+				nameInput.value = '';
 				modal.hidden = false;
 				nameInput.focus();
+				validateName();
 			});
+		});
+
+		function capitalizeFirstCharacter(value) {
+			const leading = value.match(/^\s*/)[0];
+			const characters = Array.from(value.slice(leading.length));
+			if (characters.length) {
+				characters[0] = characters[0].toLocaleUpperCase('es-AR');
+			}
+			return leading + characters.join('');
+		}
+
+		function capitalizeNameInput() {
+			const start = nameInput.selectionStart;
+			const end = nameInput.selectionEnd;
+			const previousValue = nameInput.value;
+			const nextValue = capitalizeFirstCharacter(previousValue);
+			if (nextValue !== previousValue) {
+				nameInput.value = nextValue;
+				const offset = nextValue.length - previousValue.length;
+				nameInput.setSelectionRange(
+					Math.max(0, Math.min(nextValue.length, start + offset)),
+					Math.max(0, Math.min(nextValue.length, end + offset))
+				);
+			}
+		}
+
+		function normalizedCatalogName(value) {
+			return value.trim().toLocaleLowerCase('es-AR')
+				.normalize('NFD')
+				.replace(/n\u0303/g, 'ñ')
+				.replace(/[\u0300-\u036f]/g, '');
+		}
+
+		function validateName() {
+			capitalizeNameInput();
+			const candidate = normalizedCatalogName(nameInput.value);
+			const duplicate = Boolean(candidate && targetSelect && Array.from(targetSelect.options).some(
+				function (option) {
+					return option.value && (
+						normalizedCatalogName(option.value) === candidate
+						|| normalizedCatalogName(option.textContent) === candidate
+					);
+				}
+			));
+			nameInput.setAttribute(
+				'aria-invalid',
+				duplicate || serverDuplicate ? 'true' : 'false'
+			);
+			error.textContent = duplicate || serverDuplicate
+				? 'Ya existe una opción con ese nombre.'
+				: serverErrorMessage;
+			error.hidden = !(duplicate || serverDuplicate || serverErrorMessage);
+			submitButton.disabled = duplicate || serverDuplicate;
+			return !duplicate && !serverDuplicate;
+		}
+
+		nameInput.addEventListener('input', function () {
+			const normalizedValue = normalizedCatalogName(nameInput.value);
+			if (normalizedValue !== serverDuplicateValue) {
+				serverDuplicate = false;
+				serverDuplicateValue = '';
+				serverErrorMessage = '';
+			}
+			validateName();
 		});
 
 		modal.querySelectorAll('[data-catalog-modal-close]').forEach(function (button) {
@@ -246,6 +322,8 @@
 		form.addEventListener('submit', async function (event) {
 			event.preventDefault();
 			error.hidden = true;
+			serverErrorMessage = '';
+			if (!validateName()) return;
 			submitButton.disabled = true;
 
 			try {
@@ -257,8 +335,14 @@
 				const result = await response.json();
 
 				if (!response.ok || !result.success) {
-					error.textContent = result.error || 'No se pudo agregar la opción.';
-					error.hidden = false;
+					serverDuplicate = response.status === 409;
+					serverDuplicateValue = serverDuplicate
+						? normalizedCatalogName(nameInput.value)
+						: '';
+					serverErrorMessage = serverDuplicate
+						? ''
+						: result.error || 'No se pudo agregar la opción.';
+					validateName();
 					return;
 				}
 
@@ -281,10 +365,10 @@
 				closeModal();
 			} catch (requestError) {
 				console.error(requestError);
-				error.textContent = 'No se pudo conectar para agregar la opción.';
-				error.hidden = false;
+				serverErrorMessage = 'No se pudo conectar para agregar la opción.';
+				validateName();
 			} finally {
-				submitButton.disabled = false;
+				validateName();
 			}
 		});
 	})();

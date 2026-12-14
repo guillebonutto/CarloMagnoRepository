@@ -247,6 +247,7 @@
 				<div class="quick-modal-field">
 					<label for="quick-calce-nombre">Nombre del calce *</label>
 					<input type="text" id="quick-calce-nombre" name="nombre" placeholder="Ej: Bootcut" maxlength="100" required>
+					<small class="quick-duplicate-warning" data-duplicate-warning-for="quick-calce-nombre" role="status" hidden></small>
 				</div>
 			</div>
 			<div class="quick-modal-footer">
@@ -269,6 +270,7 @@
 				<div class="quick-modal-field">
 					<label for="quick-marca-nombre">Nombre de la marca *</label>
 					<input type="text" id="quick-marca-nombre" name="nombre" placeholder="Ej: Carlo Magno" maxlength="100" required>
+					<small class="quick-duplicate-warning" data-duplicate-warning-for="quick-marca-nombre" role="status" hidden></small>
 				</div>
 			</div>
 			<div class="quick-modal-footer">
@@ -290,7 +292,8 @@
 			<div class="quick-modal-body">
 				<div class="quick-modal-field">
 					<label for="quick-color-nombre">Nombre del Color *</label>
-					<input type="text" id="quick-color-nombre" name="nombre" placeholder="Ej: Azul Marino" required>
+					<input type="text" id="quick-color-nombre" name="nombre" placeholder="Ej: Azul Marino" maxlength="50" required>
+					<small class="quick-duplicate-warning" data-duplicate-warning-for="quick-color-nombre" role="status" hidden></small>
 				</div>
 				<div class="quick-modal-field">
 					<label for="quick-color-hex">Color visual</label>
@@ -316,11 +319,13 @@
 			<div class="quick-modal-body">
 				<div class="quick-modal-field">
 					<label for="quick-talle-abbr">Abreviatura / Talle *</label>
-					<input type="text" id="quick-talle-abbr" name="abbreviation" placeholder="Ej: XXL o 46" required>
+					<input type="text" id="quick-talle-abbr" name="abbreviation" placeholder="Ej: XXL o 46" maxlength="10" required>
+					<small class="quick-duplicate-warning" data-duplicate-warning-for="quick-talle-abbr" role="status" hidden></small>
 				</div>
 				<div class="quick-modal-field">
 					<label for="quick-talle-nombre">Nombre Completo (opcional)</label>
-					<input type="text" id="quick-talle-nombre" name="nombre" placeholder="Ej: Extra Extra Large">
+					<input type="text" id="quick-talle-nombre" name="nombre" placeholder="Ej: Extra Extra Large" maxlength="20">
+					<small class="quick-duplicate-warning" data-duplicate-warning-for="quick-talle-nombre" role="status" hidden></small>
 				</div>
 			</div>
 			<div class="quick-modal-footer">
@@ -343,7 +348,8 @@
 				<div class="quick-modal-field">
 					<label for="quick-estilo-nombre">Nombre del corte *</label>
 					<input type="text" id="quick-estilo-nombre" name="nombre"
-						placeholder="Ej: Clásico, Corte Chino, Slim / Entallado" required>
+						placeholder="Ej: Clásico, Corte Chino, Slim / Entallado" maxlength="100" required>
+					<small class="quick-duplicate-warning" data-duplicate-warning-for="quick-estilo-nombre" role="status" hidden></small>
 				</div>
 			</div>
 			<div class="quick-modal-footer">
@@ -366,7 +372,8 @@
 				<div class="quick-modal-field">
 					<label for="quick-tipo-nombre">Nombre del Tipo de Tela *</label>
 					<input type="text" id="quick-tipo-nombre" name="nombre"
-						placeholder="Ej: Algodón Pima, Lino, Gabardina" required>
+						placeholder="Ej: Algodón Pima, Lino, Gabardina" maxlength="100" required>
+					<small class="quick-duplicate-warning" data-duplicate-warning-for="quick-tipo-nombre" role="status" hidden></small>
 				</div>
 			</div>
 			<div class="quick-modal-footer">
@@ -1040,22 +1047,134 @@
 	});
 
 	// Modales Rápidos (Color, Talle, Estilo, Tipo, Calce, Marca)
+	function capitalizeCatalogInput(input) {
+		const leading = input.value.match(/^\s*/)[0];
+		const firstCharacterIndex = leading.length;
+		if (firstCharacterIndex === input.value.length) return;
+		const start = input.selectionStart;
+		const end = input.selectionEnd;
+		const previousValue = input.value;
+		const characters = Array.from(input.value.slice(firstCharacterIndex));
+		characters[0] = characters[0].toLocaleUpperCase('es-AR');
+		const nextValue = leading + characters.join('');
+		if (nextValue !== previousValue) {
+			input.value = nextValue;
+			const offset = nextValue.length - previousValue.length;
+			input.setSelectionRange(
+				Math.max(0, Math.min(nextValue.length, start + offset)),
+				Math.max(0, Math.min(nextValue.length, end + offset))
+			);
+		}
+	}
+
 	function setupModal(triggerBtnId, modalId, formId, endpoint, targetSelect, focusInputId, isTalle = false) {
 		const triggerBtn = document.getElementById(triggerBtnId);
 		const modal = document.getElementById(modalId);
 		const form = document.getElementById(formId);
 		if (!triggerBtn || !modal || !form) return;
+		const submitButton = form.querySelector('[type="submit"]');
+		const textInputs = Array.from(form.querySelectorAll('input[type="text"]'));
+		const fullTalleNames = targetSelect.dataset.fullNames
+			? JSON.parse(targetSelect.dataset.fullNames)
+			: [];
+		let serverDuplicateField = null;
+		let serverDuplicateValue = '';
+
+		function normalizedValue(value) {
+			return value.trim().toLocaleLowerCase('es-AR')
+				.normalize('NFD')
+				.replace(/n\u0303/g, 'ñ')
+				.replace(/[\u0300-\u036f]/g, '');
+		}
+
+		function matchingOption(input) {
+			const value = normalizedValue(input.value);
+			if (!value) return null;
+			const options = Array.from(targetSelect.options);
+			const match = options.find(option => {
+				if (!option.value) return false;
+				const visibleName = normalizedValue(option.textContent);
+				const shortVisibleName = visibleName.split(' (')[0];
+				return visibleName === value
+					|| shortVisibleName === value
+					|| normalizedValue(option.value) === value;
+			});
+			if (match) return match;
+			if (isTalle && input.name === 'nombre') {
+				return fullTalleNames.some(name => normalizedValue(name) === value)
+					? true
+					: null;
+			}
+			return null;
+		}
+
+		function validateInputs() {
+			let hasDuplicate = false;
+			textInputs.forEach(input => {
+				capitalizeCatalogInput(input);
+				const warning = form.querySelector(
+					'[data-duplicate-warning-for="' + input.id + '"]'
+				);
+				const duplicate = Boolean(matchingOption(input));
+				input.setAttribute('aria-invalid', duplicate ? 'true' : 'false');
+				if (warning) {
+					const showServerWarning = serverDuplicateField === input.name;
+					warning.textContent = duplicate || showServerWarning
+						? 'Ya existe una opción con ese nombre.'
+						: '';
+					warning.hidden = !(duplicate || showServerWarning);
+					input.setAttribute(
+						'aria-invalid',
+						duplicate || showServerWarning ? 'true' : 'false'
+					);
+				}
+				hasDuplicate = hasDuplicate || duplicate || serverDuplicateField === input.name;
+			});
+			submitButton.disabled = hasDuplicate;
+			return !hasDuplicate;
+		}
 
 		const openModal = () => {
+			serverDuplicateField = null;
+			serverDuplicateValue = '';
 			modal.style.display = 'flex';
 			const focusInput = document.getElementById(focusInputId);
-			if (focusInput) setTimeout(() => focusInput.focus(), 100);
+			if (focusInput) setTimeout(() => {
+				focusInput.focus();
+				validateInputs();
+			}, 100);
 		};
 
 		const closeModal = () => {
 			modal.style.display = 'none';
 			form.reset();
+			serverDuplicateField = null;
+			serverDuplicateValue = '';
+			textInputs.forEach(input => {
+				const warning = form.querySelector(
+					'[data-duplicate-warning-for="' + input.id + '"]'
+				);
+				if (warning) {
+					warning.hidden = true;
+					warning.textContent = '';
+				}
+			});
+			submitButton.disabled = false;
 		};
+
+		textInputs.forEach(input => {
+			input.addEventListener('input', () => {
+				if (
+					serverDuplicateField === input.name
+					&& normalizedValue(input.value) !== serverDuplicateValue
+				) {
+					serverDuplicateField = null;
+					serverDuplicateValue = '';
+				}
+				validateInputs();
+			});
+			input.addEventListener('blur', validateInputs);
+		});
 
 		triggerBtn.addEventListener('click', openModal);
 
@@ -1069,7 +1188,9 @@
 
 		form.addEventListener('submit', async (e) => {
 			e.preventDefault();
+			if (!validateInputs()) return;
 			const formData = new FormData(form);
+			submitButton.disabled = true;
 
 			try {
 				const response = await fetch(endpoint, {
@@ -1099,11 +1220,24 @@
 					updateStockDisplay();
 					if (stockReceiveCode) stockReceiveCode.focus();
 				} else {
-					alert(result.error || 'Ocurrió un error al guardar.');
+					const duplicateInput = textInputs.find(input => input.name === result.field)
+						|| textInputs[0];
+					const warning = form.querySelector(
+						'[data-duplicate-warning-for="' + duplicateInput.id + '"]'
+					);
+					if (response.status === 409 && warning) {
+						serverDuplicateField = duplicateInput.name;
+						serverDuplicateValue = normalizedValue(duplicateInput.value);
+						validateInputs();
+					} else {
+						alert(result.error || 'Ocurrió un error al guardar.');
+					}
 				}
 			} catch (err) {
 				console.error(err);
 				alert('Error de conexión al guardar.');
+			} finally {
+				validateInputs();
 			}
 		});
 	}
@@ -1127,6 +1261,8 @@
 		modalQuickProd.style.display = 'flex';
 		setTimeout(() => quickProdNombre.focus(), 100);
 	}
+
+	quickProdNombre.addEventListener('input', () => capitalizeCatalogInput(quickProdNombre));
 
 	modalQuickProd.querySelectorAll('[data-close-modal]').forEach(btn => {
 		btn.addEventListener('click', () => {

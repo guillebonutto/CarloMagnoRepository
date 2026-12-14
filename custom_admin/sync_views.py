@@ -1,10 +1,13 @@
 import json
 import os
+import re
 import uuid
 from decimal import Decimal, InvalidOperation
 
 from django.conf import settings
-from django.db import transaction
+from django.core.exceptions import ValidationError
+from django.core.validators import URLValidator
+from django.db import DatabaseError, transaction
 from django.http import HttpResponse, JsonResponse
 from django.utils import timezone
 from django.utils.dateparse import parse_datetime
@@ -15,16 +18,24 @@ from custom_admin.pos_views import PosValidationError, _parse_decimal
 from productos.erp_services import registrar_venta_pos
 from productos.models import (
     Categoria,
+    Calce,
+    Cliente,
     Color,
     Estilo,
+    GrupoCliente,
     Marca,
     MovimientoCaja,
+    MovimientoCuentaCorriente,
+    MovimientoProveedor,
     MovimientoStock,
+    MovimientoVendedor,
     Producto,
     ProductoStock,
+    Proveedor,
     Talle,
     Tipo,
     Venta,
+    Vendedor,
 )
 
 
@@ -170,6 +181,8 @@ def api_sync_catalogo(request):
         lineas.append('E|%s|%s|%s|%s' % tuple(_esc(x) for x in row))
     for row in Tipo.objects.values_list('id', 'nombre', 'order', 'esta_activo'):
         lineas.append('I|%s|%s|%s|%s' % tuple(_esc(x) for x in row))
+    for row in Calce.objects.values_list('id', 'nombre'):
+        lineas.append('A|%s|%s' % tuple(_esc(x) for x in row))
     for row in Producto.objects.values_list(
         'id', 'codigo', 'nombre', 'descripcion', 'precio', 'costo_actual', 'imagen',
         'categoria_id', 'marca_id', 'estilo_id', 'tipo_id', 'esta_activo',
@@ -183,6 +196,103 @@ def api_sync_catalogo(request):
     return _text_response(lineas)
 
 
+@csrf_exempt
+@require_POST
+def api_sync_catalogo_create(request):
+    """Crea registros maestros solicitados por el POS nativo usando el token de sincronización."""
+    expected_token = getattr(settings, 'SYNC_API_TOKEN', '') or os.environ.get('SYNC_API_TOKEN', '')
+    if not expected_token or expected_token == 'cm-sync-dev-token':
+        return JsonResponse({
+            'success': False,
+            'error': 'Configurá un token de sincronización seguro para administrar el catálogo.',
+        }, status=503)
+    if not _check_sync_token(request):
+        return JsonResponse({'success': False, 'error': 'Token inválido'}, status=401)
+
+    try:
+        data = json.loads(request.body.decode('utf-8'))
+    except (ValueError, UnicodeDecodeError, AttributeError):
+        return JsonResponse({'success': False, 'error': 'JSON inválido'}, status=400)
+    if not isinstance(data, dict):
+        return JsonResponse({'success': False, 'error': 'Datos de catálogo inválidos'}, status=400)
+
+    tipo = str(data.get('tipo') or '').strip().lower()
+    nombre = str(data.get('nombre') or '').strip()
+    if tipo not in {'color', 'talle', 'corte', 'tipo', 'calce', 'marca', 'grupo', 'categoria'}:
+        return JsonResponse({'success': False, 'error': 'Tipo de catálogo inválido'}, status=400)
+    if not nombre or len(nombre) > 100:
+        return JsonResponse({'success': False, 'error': 'El nombre es obligatorio y admite hasta 100 caracteres'}, status=400)
+
+    try:
+        with transaction.atomic():
+            models_by_type = {
+                'color': Color,
+                'talle': Talle,
+                'corte': Estilo,
+                'tipo': Tipo,
+                'calce': Calce,
+                'marca': Marca,
+                'grupo': GrupoCliente,
+                'categoria': Categoria,
+            }
+            model = models_by_type[tipo]
+            existing = model.objects.filter(nombre__iexact=nombre).first()
+            if existing:
+                item_id, created = existing.pk, False
+            else:
+                last_order = None
+                if tipo in {'color', 'talle', 'corte', 'tipo'}:
+                    last_order = model.objects.order_by('-order').values_list('order', flat=True).first()
+                next_order = (last_order if last_order is not None else -1) + 1
+                if tipo == 'color':
+                    hex_code = str(data.get('hex_code') or '#000000').strip().upper()
+                    if not re.fullmatch(r'#[0-9A-F]{6}', hex_code):
+                        return JsonResponse({'success': False, 'error': 'El color debe usar el formato #RRGGBB'}, status=400)
+                    item = Color.objects.create(nombre=nombre, hex_code=hex_code, order=next_order, esta_activo=True)
+                elif tipo == 'talle':
+                    abbreviation = str(data.get('abbreviation') or '').strip()
+                    if not abbreviation or len(abbreviation) > 10:
+                        return JsonResponse({'success': False, 'error': 'La abreviatura del talle es obligatoria y admite hasta 10 caracteres'}, status=400)
+                    item = Talle.objects.create(nombre=nombre, abbreviation=abbreviation, order=next_order, esta_activo=True)
+                elif tipo == 'corte':
+                    item = Estilo.objects.create(nombre=nombre, order=next_order, esta_activo=True)
+                elif tipo == 'tipo':
+                    item = Tipo.objects.create(nombre=nombre, order=next_order, esta_activo=True)
+                elif tipo == 'calce':
+                    item = Calce.objects.create(nombre=nombre)
+                elif tipo == 'marca':
+                    website = str(data.get('website') or '').strip()
+                    if website:
+                        try:
+                            URLValidator()(website)
+                        except ValidationError:
+                            return JsonResponse({'success': False, 'error': 'El sitio web debe ser una URL válida'}, status=400)
+                    item = Marca.objects.create(nombre=nombre, website=website)
+                elif tipo == 'grupo':
+                    try:
+                        discount = Decimal(str(data.get('descuento') or '0'))
+                    except InvalidOperation:
+                        return JsonResponse({'success': False, 'error': 'El descuento debe ser numérico'}, status=400)
+                    if not discount.is_finite() or discount < 0 or discount > 100:
+                        return JsonResponse({'success': False, 'error': 'El descuento debe estar entre 0 y 100%'}, status=400)
+                    item = GrupoCliente.objects.create(nombre=nombre, descuento=discount)
+                else:
+                    item = Categoria.objects.create(
+                        nombre=nombre,
+                        descripcion=str(data.get('descripcion') or '').strip(),
+                    )
+                item_id, created = item.pk, True
+    except DatabaseError:
+        if tipo == 'calce':
+            return JsonResponse({
+                'success': False,
+                'error': 'La tabla de calces no está disponible. Aplicá las migraciones Django antes de sincronizar.',
+            }, status=503)
+        raise
+
+    return _text_response([f'OK|{item_id}|{"CREATED" if created else "EXISTS"}'])
+
+
 def _validar_items_venta(items):
     if not isinstance(items, list) or not items:
         raise PosValidationError('El carrito está vacío.')
@@ -192,22 +302,43 @@ def _validar_items_venta(items):
         if not isinstance(row, dict):
             raise PosValidationError('Item de carrito inválido.')
         try:
-            producto_id = int(row.get('producto_id'))
+            producto_id = int(row.get('producto_id') or 0)
             cantidad = int(row.get('cantidad'))
         except (TypeError, ValueError):
             raise PosValidationError('Producto o cantidad inválida.')
         if cantidad < 1 or cantidad > 999:
             raise PosValidationError('La cantidad debe estar entre 1 y 999.')
 
-        producto = Producto.objects.filter(id=producto_id).first()
+        codigo = str(row.get('codigo') or '').strip()
+        producto = (
+            Producto.objects.filter(codigo=codigo).first()
+            if codigo else Producto.objects.filter(id=producto_id).first()
+        )
         if not producto:
-            raise PosValidationError(f'No existe el producto #{producto_id}.')
+            raise PosValidationError(
+                f'No existe el producto {codigo}.' if codigo else f'No existe el producto #{producto_id}.'
+            )
+        producto_id = producto.pk
 
         color_id = row.get('color_id') or None
         talle_id = row.get('talle_id') or None
-        if color_id and not Color.objects.filter(id=color_id).exists():
+        color_nombre = str(row.get('color') or '').strip()
+        talle_nombre = str(row.get('talle') or '').strip()
+        if color_nombre:
+            color = Color.objects.filter(nombre__iexact=color_nombre).first()
+            if not color:
+                raise PosValidationError(f'No existe el color {color_nombre}.')
+            color_id = color.pk
+        elif color_id and not Color.objects.filter(id=color_id).exists():
             raise PosValidationError(f'No existe el color #{color_id}.')
-        if talle_id and not Talle.objects.filter(id=talle_id).exists():
+        if talle_nombre:
+            talle = Talle.objects.filter(abbreviation__iexact=talle_nombre).first()
+            if talle is None:
+                talle = Talle.objects.filter(nombre__iexact=talle_nombre).first()
+            if not talle:
+                raise PosValidationError(f'No existe el talle {talle_nombre}.')
+            talle_id = talle.pk
+        elif talle_id and not Talle.objects.filter(id=talle_id).exists():
             raise PosValidationError(f'No existe el talle #{talle_id}.')
 
         stock_row = None
@@ -252,6 +383,152 @@ def api_sync_pos(request):
     omitidos = []
     errores = []
 
+    for producto_data in payload.get('productos') or []:
+        ext_raw = str(producto_data.get('external_id') or '')
+        try:
+            _to_uuid(ext_raw)
+        except (ValueError, AttributeError, TypeError):
+            errores.append({'external_id': ext_raw, 'error': 'external_id inválido.'})
+            continue
+
+        try:
+            codigo = str(producto_data.get('codigo') or '').strip()
+            nombre = str(producto_data.get('nombre') or '').strip()
+            descripcion = str(producto_data.get('descripcion') or '').strip()
+            marca_nombre = str(producto_data.get('marca') or '').strip()
+            calce = str(producto_data.get('calce') or '').strip().upper()
+            corte_nombre = str(producto_data.get('corte') or '').strip()
+            tipo_nombre = str(producto_data.get('tipo') or '').strip()
+            color_nombre = str(producto_data.get('color') or '').strip()
+            talle_nombre = str(producto_data.get('talle') or '').strip()
+            if not codigo or len(codigo) > 50 or not nombre or len(nombre) > 200 or not descripcion:
+                raise PosValidationError('Código, nombre y descripción son obligatorios; revisá sus longitudes.')
+            if not all((marca_nombre, calce, corte_nombre, tipo_nombre, color_nombre, talle_nombre)):
+                raise PosValidationError('Marca, calce, corte, tipo, color y talle son obligatorios.')
+            if calce not in dict(Producto.CALCE_CHOICES):
+                raise PosValidationError('El calce indicado no es válido.')
+            precio = _parse_decimal(producto_data.get('precio'), 'El precio')
+            costo = _parse_decimal(producto_data.get('costo_actual'), 'El costo')
+            stock = int(producto_data.get('stock'))
+            if stock < 0 or stock > 1_000_000:
+                raise PosValidationError('El stock debe estar entre 0 y 1.000.000.')
+
+            with transaction.atomic():
+                marca = Marca.objects.filter(nombre__iexact=marca_nombre).first()
+                corte = Estilo.objects.filter(nombre__iexact=corte_nombre).first()
+                tipo = Tipo.objects.filter(nombre__iexact=tipo_nombre).first()
+                color = Color.objects.filter(nombre__iexact=color_nombre).first()
+                talle = Talle.objects.filter(abbreviation__iexact=talle_nombre).first()
+                if talle is None:
+                    talle = Talle.objects.filter(nombre__iexact=talle_nombre).first()
+                if not all((marca, corte, tipo, color, talle)):
+                    raise PosValidationError('No se encontró uno de los valores del catálogo indicado.')
+                producto = Producto.objects.filter(codigo=codigo).first()
+                if producto is None:
+                    producto = Producto.objects.create(
+                        codigo=codigo,
+                        nombre=nombre,
+                        descripcion=descripcion,
+                        precio=precio,
+                        costo_actual=costo,
+                        marca=marca,
+                        calce=calce,
+                        estilo=corte,
+                        tipo=tipo,
+                    )
+                ProductoStock.objects.get_or_create(
+                    producto=producto,
+                    color=color,
+                    talle=talle,
+                    defaults={'stock': stock},
+                )
+            sincronizados.append(ext_raw)
+        except (PosValidationError, InvalidOperation, TypeError, ValueError) as exc:
+            errores.append({'external_id': ext_raw, 'error': str(exc)})
+        except Exception as exc:
+            errores.append({'external_id': ext_raw, 'error': str(exc)[:200]})
+
+    for movimiento_data in payload.get('cuentas') or []:
+        ext_raw = str(movimiento_data.get('external_id') or '')
+        try:
+            ext = _to_uuid(ext_raw)
+        except (ValueError, AttributeError, TypeError):
+            errores.append({'external_id': ext_raw, 'error': 'external_id inválido.'})
+            continue
+
+        if any(model.objects.filter(external_id=ext).exists() for model in (
+            MovimientoCuentaCorriente, MovimientoProveedor, MovimientoVendedor
+        )):
+            omitidos.append(ext_raw)
+            sincronizados.append(ext_raw)
+            continue
+
+        try:
+            entidad_tipo = str(movimiento_data.get('entidad_tipo') or '').strip().lower()
+            entidad_nombre = str(movimiento_data.get('entidad_nombre') or '').strip()
+            tipo = str(movimiento_data.get('tipo') or '').strip().upper()
+            concepto = str(movimiento_data.get('concepto') or '').strip()[:160]
+            monto = _parse_decimal(movimiento_data.get('monto'), 'El monto', permitir_cero=False)
+            fecha_raw = movimiento_data.get('fecha') or ''
+            fecha_dt = parse_datetime(fecha_raw) if fecha_raw else None
+            if tipo not in {'CARGO', 'PAGO'}:
+                raise PosValidationError('Tipo de movimiento inválido.')
+            if not concepto:
+                raise PosValidationError('Ingresá un concepto.')
+            if not entidad_nombre:
+                raise PosValidationError('Indicá el cliente, vendedor o proveedor.')
+
+            with transaction.atomic():
+                if entidad_tipo == 'cliente':
+                    apellidos, separator, nombre = entidad_nombre.partition(',')
+                    if not separator:
+                        raise PosValidationError('El cliente debe indicarse como Apellido, Nombre.')
+                    matches = Cliente.objects.filter(
+                        apellidos__iexact=apellidos.strip(),
+                        nombre__iexact=nombre.strip(),
+                    )
+                    if matches.count() != 1:
+                        raise PosValidationError('El cliente no existe o no es único en el servidor.')
+                    MovimientoCuentaCorriente.objects.create(
+                        external_id=ext,
+                        cliente=matches.first(),
+                        tipo=tipo,
+                        concepto=concepto,
+                        monto=monto,
+                        fecha=fecha_dt or timezone.now(),
+                    )
+                elif entidad_tipo == 'vendedor':
+                    matches = Vendedor.objects.filter(nombre__iexact=entidad_nombre)
+                    if matches.count() != 1:
+                        raise PosValidationError('El vendedor no existe o no es único en el servidor.')
+                    MovimientoVendedor.objects.create(
+                        external_id=ext,
+                        vendedor=matches.first(),
+                        concepto=concepto,
+                        monto=-monto if tipo == 'PAGO' else monto,
+                        fecha=fecha_dt or timezone.now(),
+                    )
+                elif entidad_tipo == 'proveedor':
+                    matches = Proveedor.objects.filter(nombre__iexact=entidad_nombre)
+                    if matches.count() != 1:
+                        raise PosValidationError('El proveedor no existe o no es único en el servidor.')
+                    proveedor = matches.first()
+                    MovimientoProveedor.objects.create(
+                        external_id=ext,
+                        proveedor=proveedor,
+                        tipo=tipo,
+                        concepto=concepto,
+                        monto=monto,
+                        fecha=fecha_dt or timezone.now(),
+                    )
+                else:
+                    raise PosValidationError('Tipo de cuenta inválido.')
+            sincronizados.append(ext_raw)
+        except (PosValidationError, InvalidOperation, TypeError, ValueError) as exc:
+            errores.append({'external_id': ext_raw, 'error': str(exc)})
+        except Exception as exc:
+            errores.append({'external_id': ext_raw, 'error': str(exc)[:200]})
+
     for venta_data in payload.get('ventas') or []:
         ext_raw = str(venta_data.get('external_id') or '')
         try:
@@ -279,19 +556,37 @@ def api_sync_pos(request):
 
             descuento = _parse_decimal(venta_data.get('descuento', 0), 'El descuento')
             fecha = venta_data.get('fecha') or None
+            cliente = None
+            cliente_id = venta_data.get('cliente_id')
+            if cliente_id not in (None, '', 0, '0'):
+                try:
+                    cliente = Cliente.objects.get(pk=int(cliente_id))
+                except (Cliente.DoesNotExist, TypeError, ValueError):
+                    raise PosValidationError('El cliente de la venta no existe en el servidor.')
+            if estado == 'COBRADA' and tipo != 'PRESUPUESTO' and medio == 'CTA_CTE' and not cliente:
+                raise PosValidationError('Seleccioná un cliente para cargar la venta en cuenta corriente.')
 
             with transaction.atomic():
-                registrar_venta_pos(
+                venta = registrar_venta_pos(
                     items,
                     tipo_comprobante=tipo,
                     medio_pago=medio,
                     descuento=descuento,
+                    cliente=cliente,
                     estado=estado,
                     origen_stock='local',
                     external_id=ext,
                     numero=venta_data.get('numero') or None,
                     fecha=fecha,
                 )
+                if estado == 'COBRADA' and tipo != 'PRESUPUESTO' and medio == 'CTA_CTE':
+                    MovimientoCuentaCorriente.objects.create(
+                        cliente=cliente,
+                        venta=venta,
+                        tipo='CARGO',
+                        concepto=f'Venta {venta.numero}',
+                        monto=venta.total,
+                    )
             sincronizados.append(ext_raw)
         except (PosValidationError, InvalidOperation) as exc:
             errores.append({'external_id': ext_raw, 'error': str(exc)})

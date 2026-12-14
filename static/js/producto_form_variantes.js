@@ -148,6 +148,7 @@
                     input.min = '0';
                     input.step = '1';
                     input.inputMode = 'numeric';
+                    input.required = true;
                     input.name = fieldName;
                     input.value = stockValues.has(fieldName) ? stockValues.get(fieldName) : '0';
                     input.dataset.rowIndex = rowIndex;

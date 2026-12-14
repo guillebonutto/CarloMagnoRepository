@@ -46,7 +46,8 @@
 							step="1"
 							inputmode="numeric"
 							name="{{ celda.field_name }}"
-							value="{{ celda.stock }}"
+							value="{{ celda.stock_value }}"
+							required
 							class="stock-cell{% if celda.stock == 0 %} is-empty{% endif %}"
 							data-row-index="{{ forloop.parentloop.counter0 }}"
 							data-col-index="{{ forloop.counter0 }}"

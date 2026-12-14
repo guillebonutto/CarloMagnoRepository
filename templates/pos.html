@@ -107,6 +107,13 @@
                                 <label>Pago<select id="medio-pago"></select></label>
                             </div>
 
+                            <div id="pos-card-payment-container" hidden>
+                                <p id="pos-card-payment-status" class="muted">
+                                    Completá los datos de la tarjeta para confirmar el cobro.
+                                </p>
+                                <div id="pos-card-payment-brick"></div>
+                            </div>
+
                             <div class="acciones">
                                 <button type="button" class="btn primary wide" id="btn-cobrar">Cobrar venta <small>Ctrl+↵</small></button>
                                 <div class="acciones-secundarias">
@@ -219,8 +226,23 @@
         </div>
     </div>
 
+    <div class="modal-backdrop hidden" id="modal-qr-payment">
+        <div class="modal-card qr-payment-card">
+            <div class="modal-head">
+                <h3>Esperando pago por QR</h3>
+            </div>
+            <p class="muted">Escaneá este código con Mercado Pago para pagar la venta.</p>
+            <img id="qr-payment-image" alt="Código QR de pago de Mercado Pago" />
+            <strong id="qr-payment-amount"></strong>
+            <p id="qr-payment-status" role="status">Generando código QR…</p>
+            <small id="qr-payment-expires"></small>
+            <button type="button" class="btn ghost" id="btn-cerrar-qr" hidden>Cerrar</button>
+        </div>
+    </div>
+
     <div id="toasts" class="toasts" aria-live="polite"></div>
 
-    <script src="{% static 'js/pos.js' %}"></script>
+    <script src="https://sdk.mercadopago.com/js/v2"></script>
+    <script src="{% static 'js/pos.js' %}?v=20261213-qr-v1"></script>
 </body>
 </html>
