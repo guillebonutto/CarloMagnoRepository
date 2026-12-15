@@ -1115,10 +1115,12 @@
             if (!sel) return;
             const target = String(val || '').trim().toLowerCase();
             if (!target) { sel.value = ''; return; }
-            const opt = Array.from(sel.options).find(o =>
-                o.value.trim().toLowerCase() === target || o.textContent.trim().toLowerCase() === target
-            );
+            const opts = Array.from(sel.options).filter(o => o.value !== '');
+            const opt =
+                opts.find(o => o.value.trim().toLowerCase() === target || o.textContent.trim().toLowerCase() === target) ||
+                opts.find(o => target.includes(o.textContent.trim().toLowerCase()) || o.textContent.trim().toLowerCase().includes(target));
             sel.value = opt ? opt.value : '';
+            sel.dispatchEvent(new Event('change', { bubbles: true }));
         }
 
         function selectExistingProduct(p, keepCode = false) {
