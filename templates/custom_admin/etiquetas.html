@@ -1111,15 +1111,25 @@
         const editingOldCodeEl = document.getElementById('editing-product-oldcode');
         let selectedProduct = null;
 
+        function setSelectValue(sel, val) {
+            if (!sel) return;
+            const target = String(val || '').trim().toLowerCase();
+            if (!target) { sel.value = ''; return; }
+            const opt = Array.from(sel.options).find(o =>
+                o.value.trim().toLowerCase() === target || o.textContent.trim().toLowerCase() === target
+            );
+            sel.value = opt ? opt.value : '';
+        }
+
         function selectExistingProduct(p, keepCode = false) {
             selectedProduct = p;
             customNameEl.value = p.nombre || '';
             customPriceEl.value = p.precio != null ? p.precio : '';
-            customMarcaEl.value = p.marca || '';
-            customColorEl.value = p.variantes[0]?.color || '';
-            customTalleEl.value = p.variantes[0]?.talle || '';
-            customEstiloEl.value = p.estilo || '';
-            customTipoEl.value = p.tipo || '';
+            setSelectValue(customMarcaEl, (p.marca || '').split(',')[0].trim());
+            setSelectValue(customColorEl, p.variantes[0]?.color || '');
+            setSelectValue(customTalleEl, p.variantes[0]?.talle || '');
+            setSelectValue(customEstiloEl, p.estilo || '');
+            setSelectValue(customTipoEl, p.tipo || '');
 
             if (!keepCode) {
                 customCodeManual = false;
