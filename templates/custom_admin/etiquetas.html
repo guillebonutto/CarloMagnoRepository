@@ -477,7 +477,7 @@
             </div>
 
             <!-- Buscador de productos del catálogo -->
-            <div class="card shadow-sm border-0">
+            <div class="card shadow-sm border-0" style="display: none;">
                 <div class="card-header bg-white py-3">
                     <div class="input-group">
                         <span class="input-group-text bg-light border-end-0"><i
@@ -879,6 +879,7 @@
         }
 
         function renderProducts(filterText = '') {
+            if (!productListEl) return;
             const q = filterText.trim().toLowerCase();
             const filtered = productos.filter(p =>
                 !q ||
@@ -1110,7 +1111,7 @@
         const editingOldCodeEl = document.getElementById('editing-product-oldcode');
         let selectedProduct = null;
 
-        function selectExistingProduct(p) {
+        function selectExistingProduct(p, keepCode = false) {
             selectedProduct = p;
             customNameEl.value = p.nombre || '';
             customPriceEl.value = p.precio != null ? p.precio : '';
@@ -1120,8 +1121,10 @@
             customEstiloEl.value = p.estilo || '';
             customTipoEl.value = p.tipo || '';
 
-            customCodeManual = false;
-            customCodeEl.value = buildAutoCode();
+            if (!keepCode) {
+                customCodeManual = false;
+                customCodeEl.value = buildAutoCode();
+            }
 
             editingLabelEl.textContent = p.nombre;
             editingOldCodeEl.textContent = p.codigo;
@@ -1241,7 +1244,15 @@
         }
 
         customCodeEl.addEventListener('input', () => {
-            customCodeManual = customCodeEl.value.trim().length > 0;
+            const val = customCodeEl.value.trim();
+            customCodeManual = val.length > 0;
+            if (val) {
+                const match = productos.find(p => (p.codigo || '').toLowerCase() === val.toLowerCase());
+                if (match && (!selectedProduct || selectedProduct.id !== match.id)) {
+                    selectExistingProduct(match, true);
+                    return;
+                }
+            }
             updatePreview();
         });
 
@@ -1380,7 +1391,7 @@
             renderQueue();
         });
 
-        searchInput.addEventListener('input', e => renderProducts(e.target.value));
+        if (searchInput) searchInput.addEventListener('input', e => renderProducts(e.target.value));
         [optStore, optPrice, optVariant, optBarcode, optQr, optQrMode, optOffsetX, optOffsetY].forEach(el => {
             el.addEventListener('change', updatePreview);
             el.addEventListener('input', updatePreview);
