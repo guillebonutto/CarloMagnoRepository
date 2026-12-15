@@ -297,7 +297,8 @@ class Producto(models.Model):
 
         super().save(*args, **kwargs)
     
-    def resize_image(self, image_field):
+    @staticmethod
+    def resize_image(image_field):
         """Redimensiona la imagen a 450x563px manteniendo proporción con fondo blanco"""
         try:
             # Abrir la imagen y corregir orientación EXIF (evita que se rote 90º)
@@ -398,6 +399,52 @@ class ProductoStock(models.Model):
 
     def __str__(self):
         return f"{self.producto.nombre} - {self.color.nombre} - {self.talle.abbreviation}: {self.stock} unidades"
+
+
+class ProductoColor(models.Model):
+    producto = models.ForeignKey(
+        Producto,
+        on_delete=models.CASCADE,
+        related_name='variantes_color',
+        verbose_name='Producto',
+    )
+    color = models.ForeignKey(
+        Color,
+        on_delete=models.PROTECT,
+        related_name='variantes_producto',
+        verbose_name='Color',
+    )
+    nombre = models.CharField(
+        max_length=100,
+        blank=True,
+        verbose_name='Nombre visible',
+        help_text='Ejemplo: Blanco fantasía · puntitos rojos',
+    )
+    imagen = models.ImageField(
+        upload_to='productos/variantes/',
+        null=True,
+        blank=True,
+        verbose_name='Imagen de esta variante',
+    )
+
+    class Meta:
+        verbose_name = 'Variante de color de producto'
+        verbose_name_plural = 'Variantes de color de productos'
+        ordering = ['producto', 'color__order', 'color__nombre']
+        constraints = [
+            models.UniqueConstraint(
+                fields=['producto', 'color'],
+                name='unique_producto_color_variant',
+            ),
+        ]
+
+    def save(self, *args, **kwargs):
+        if self.imagen and not getattr(self.imagen, '_committed', True):
+            self.imagen = Producto.resize_image(self.imagen)
+        super().save(*args, **kwargs)
+
+    def __str__(self):
+        return self.nombre or f'{self.producto.nombre} - {self.color.nombre}'
 
 
 class GrupoCliente(models.Model):

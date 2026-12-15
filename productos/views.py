@@ -275,6 +275,27 @@ def producto_detail(request, producto_id):
     # Obtener colores y talles disponibles y ordenar con la función mejorada
     colores_disponibles = list(Color.objects.filter(productostock__producto=producto).distinct())
     colores_disponibles.sort(key=sort_color_rainbow)
+    variantes_por_color = {
+        variante.color_id: variante
+        for variante in producto.variantes_color.select_related('color')
+    }
+    opciones_color = [
+        {
+            'color': color,
+            'nombre': (
+                variantes_por_color[color.pk].nombre
+                if color.pk in variantes_por_color
+                and variantes_por_color[color.pk].nombre
+                else color.nombre
+            ),
+            'imagen': (
+                variantes_por_color[color.pk].imagen
+                if color.pk in variantes_por_color
+                else None
+            ),
+        }
+        for color in colores_disponibles
+    ]
     
     talles_disponibles = Talle.objects.filter(productostock__producto=producto).distinct()
     
@@ -282,5 +303,6 @@ def producto_detail(request, producto_id):
         'producto': producto,
         'stock_items': stock_items,
         'colores_disponibles': colores_disponibles,
+        'opciones_color': opciones_color,
         'talles_disponibles': talles_disponibles,
     })

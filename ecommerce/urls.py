@@ -212,6 +212,7 @@ urlpatterns = [
     path('panel/stock/api/modificar/', admin_views.api_modificar_stock, name='api_modificar_stock'),
     path('panel/stock/api/actualizar-cantidades/', admin_views.api_actualizar_stock_recepcion, name='api_actualizar_stock_recepcion'),
     path('panel/stock/api/deshacer/', admin_views.api_deshacer_stock, name='api_deshacer_stock'),
+    path('panel/stock/api/sumar-bloque/', admin_views.api_sumar_stock_bloque, name='api_sumar_stock_bloque'),
 
     # Etiquetas (Xprinter XP-365B 50x25mm)
     path('panel/etiquetas/', admin_views.imprimir_etiquetas, name='imprimir_etiquetas'),

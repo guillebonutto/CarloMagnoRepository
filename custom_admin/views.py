@@ -2696,6 +2696,65 @@ def api_renovar_todos_codigos(request):
         return JsonResponse({'success': False, 'error': str(e)}, status=500)
 
 
+@login_required(login_url='login')
+@require_POST
+def api_sumar_stock_bloque(request):
+    """Suma stock en bloque para múltiples talles de un mismo producto y color."""
+    if not request.user.is_staff:
+        return JsonResponse({'success': False, 'error': 'No autorizado'}, status=403)
+    try:
+        data = json.loads(request.body.decode('utf-8'))
+        codigo = (data.get('codigo') or '').strip()
+        color_id = data.get('color_id')
+        items = data.get('items') or []
+
+        if not codigo or not color_id or not items:
+            return JsonResponse({'success': False, 'error': 'Faltan datos (código, color o talles).'}, status=400)
+
+        database = router.db_for_write(ProductoStock)
+        producto = Producto.objects.using(database).filter(codigo=codigo).first()
+        if producto is None:
+            return JsonResponse({'success': False, 'error': f'No se encontró el artículo {codigo}.'}, status=404)
+
+        color = get_object_or_404(Color.objects.using(database), pk=color_id)
+        sumados = []
+
+        with transaction.atomic(using=database):
+            for it in items:
+                talle_id = it.get('talle_id')
+                qty = int(it.get('cantidad') or 0)
+                if not talle_id or qty <= 0:
+                    continue
+                talle = Talle.objects.using(database).filter(pk=talle_id).first()
+                if not talle:
+                    continue
+                ps, _ = ProductoStock.objects.using(database).get_or_create(
+                    producto_id=producto.pk,
+                    color_id=color.pk,
+                    talle_id=talle.pk,
+                    defaults={'stock': 0},
+                )
+                ps.stock += qty
+                ps.save(using=database)
+                sumados.append(f"+{qty} {talle.abbreviation or talle.nombre}")
+
+        if not sumados:
+            return JsonResponse({'success': False, 'error': 'No se pudo sumar ningún talle válido.'}, status=400)
+
+        stocks = list(
+            ProductoStock.objects.using(database)
+            .filter(producto_id=producto.pk)
+            .values('id', 'color_id', 'talle_id', 'stock')
+        )
+        return JsonResponse({
+            'success': True,
+            'mensaje': f'Bloque sumado ({color.nombre}): ' + ', '.join(sumados),
+            'stocks': stocks,
+        })
+    except Exception as e:
+        return JsonResponse({'success': False, 'error': str(e)}, status=500)
+
+
 # ==================== MÓDULOS ERP / POS (0 mi sistema) ====================
 
 @login_required(login_url='login')

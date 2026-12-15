@@ -1,5 +1,6 @@
 {% extends 'custom_admin/base.html' %}
 {% load static %}
+{% load imagen_tags %}
 {% block title %}{{title}}{% endblock %}
 {%block extra_css %}
 <link rel="stylesheet" href="{% static 'css/productos_admin.css' %}?v=2" />
@@ -124,6 +125,27 @@
 				{{ form.colores.errors }}
 				<small>Seleccioná los colores que correspondan. Al guardar, se agregan las combinaciones nuevas con stock 0 y vas a poder cargarlas en la matriz.</small>
 				<a href="{% url 'colores' %}" class="manage-styles-link">Administrar colores</a>
+			</div>
+
+			<div class="form-group" id="variant-image-fields">
+				<label>Fotos y nombres de las variantes</label>
+				<small>Opcional. Para diferenciar estampas, cargá una foto y un nombre descriptivo para cada color, por ejemplo “Blanco fantasía · puntitos rojos”.</small>
+				{% for item in form.variant_color_fields %}
+				<div class="variant-image-field" data-variant-color-id="{{ item.id }}">
+					<strong>{{ item.color.nombre }}</strong>
+					<div>
+						<label for="{{ item.name_field.id_for_label }}">Nombre visible</label>
+						{{ item.name_field }} {{ item.name_field.errors }}
+					</div>
+					<div>
+						<label for="{{ item.image_field.id_for_label }}">Foto de esta variante</label>
+						{{ item.image_field }} {{ item.image_field.errors }}
+						{% if item.instance.imagen %}
+						<img class="variant-image-preview" src="{{ item.instance.imagen|imagen_url }}" alt="Foto actual de {{ item.color.nombre }}">
+						{% endif %}
+					</div>
+				</div>
+				{% endfor %}
 			</div>
 
 			{% if producto %}
@@ -376,4 +398,60 @@
 {% if producto %}
 <script src="{% static 'js/producto_form_variantes.js' %}?v=1"></script>
 {% endif %}
+<style>
+	.variant-image-field {
+		display: grid;
+		grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+		gap: 12px;
+		margin-top: 12px;
+		padding: 14px;
+		border: 1px solid #ddd;
+		border-radius: 6px;
+	}
+	.variant-image-field > strong { grid-column: 1 / -1; }
+	.variant-image-preview { display: block; width: 90px; height: 110px; object-fit: cover; margin-top: 8px; }
+</style>
+<script>
+	(function () {
+		const container = document.getElementById('variant-image-fields');
+		const colorInputs = document.querySelectorAll('input[name="colores"]');
+		if (!container || !colorInputs.length) return;
+
+		function syncVariantFields() {
+			const selected = new Set(
+				Array.from(colorInputs)
+					.filter(function (input) { return input.checked; })
+					.map(function (input) { return input.value; })
+			);
+			container.querySelectorAll('[data-variant-color-id]').forEach(function (field) {
+				if (!selected.has(field.dataset.variantColorId)) field.remove();
+			});
+			colorInputs.forEach(function (input) {
+				if (!input.checked || container.querySelector(
+					'[data-variant-color-id="' + input.value + '"]'
+				)) return;
+				const colorOption = input.closest('.color-option');
+				const colorName = colorOption.querySelector('.color-option-name').textContent.trim();
+				const field = document.createElement('div');
+				field.className = 'variant-image-field';
+				field.dataset.variantColorId = input.value;
+				field.innerHTML =
+					'<strong></strong>' +
+					'<div><label>Nombre visible</label><input class="form-control" type="text" maxlength="100"></div>' +
+					'<div><label>Foto de esta variante</label><input class="form-control" type="file" accept="image/*"></div>';
+				field.querySelector('strong').textContent = colorName;
+				field.querySelector('input[type="text"]').name = 'variante_nombre_' + input.value;
+				field.querySelector('input[type="text"]').placeholder =
+					colorName + ' fantasía · puntitos rojos';
+				field.querySelector('input[type="file"]').name = 'variante_imagen_' + input.value;
+				container.appendChild(field);
+			});
+		}
+
+		colorInputs.forEach(function (input) {
+			input.addEventListener('change', syncVariantFields);
+		});
+		syncVariantFields();
+	})();
+</script>
 {% endblock %}

@@ -1,11 +1,113 @@
+from io import BytesIO
+import tempfile
+
+from PIL import Image
 from django.test import TestCase, override_settings
 from django.contrib.auth import get_user_model
 from django.core.cache import cache
+from django.core.files.uploadedfile import SimpleUploadedFile
 from django.core.management import call_command, CommandError
 from django.urls import reverse
 
 from .cache_keys import PRODUCT_LIST_FILTERS_CACHE_KEY
-from .models import Categoria, Color, Producto, ProductoStock, Talle
+from .forms import ProductoForm
+from .models import Categoria, Color, Producto, ProductoColor, ProductoStock, Talle
+
+
+class ProductoColorVariantTests(TestCase):
+    def setUp(self):
+        self.media_directory = tempfile.TemporaryDirectory()
+        self.addCleanup(self.media_directory.cleanup)
+        media_settings = override_settings(
+            MEDIA_ROOT=self.media_directory.name,
+            STORAGES={
+                'default': {
+                    'BACKEND': 'django.core.files.storage.FileSystemStorage',
+                },
+                'staticfiles': {
+                    'BACKEND': (
+                        'whitenoise.storage.CompressedManifestStaticFilesStorage'
+                    ),
+                },
+            },
+        )
+        media_settings.enable()
+        self.addCleanup(media_settings.disable)
+        self.color = Color.objects.create(
+            nombre='Blanco',
+            hex_code='#FFFFFF',
+        )
+        self.talle = Talle.objects.create(
+            nombre='Mediano',
+            abbreviation='M',
+        )
+
+    def test_product_form_saves_variant_name_and_image(self):
+        image_buffer = BytesIO()
+        Image.new('RGB', (40, 40), color='white').save(
+            image_buffer,
+            format='PNG',
+        )
+        image = SimpleUploadedFile(
+            'blanco-puntitos.png',
+            image_buffer.getvalue(),
+            content_type='image/png',
+        )
+        form = ProductoForm(
+            data={
+                'nombre': 'Camisa estampada',
+                'descripcion': 'Camisa blanca con puntitos rojos',
+                'precio': '25000',
+                'colores': [str(self.color.pk)],
+                'talles': [str(self.talle.pk)],
+                f'variante_nombre_{self.color.pk}':
+                    'Blanco fantasía · puntitos rojos',
+            },
+            files={f'variante_imagen_{self.color.pk}': image},
+        )
+
+        self.assertTrue(form.is_valid(), form.errors)
+        producto = form.save()
+        variante = ProductoColor.objects.get(
+            producto=producto,
+            color=self.color,
+        )
+
+        self.assertEqual(variante.nombre, 'Blanco fantasía · puntitos rojos')
+        self.assertTrue(variante.imagen.name.startswith('productos/variantes/'))
+        self.assertEqual(variante.imagen.width, 450)
+        self.assertEqual(variante.imagen.height, 563)
+
+    def test_product_detail_uses_variant_name_and_image(self):
+        producto = Producto.objects.create(
+            nombre='Camisa estampada',
+            descripcion='Camisa blanca con puntitos rojos',
+            precio=25000,
+        )
+        ProductoStock.objects.create(
+            producto=producto,
+            color=self.color,
+            talle=self.talle,
+            stock=1,
+        )
+        ProductoColor.objects.create(
+            producto=producto,
+            color=self.color,
+            nombre='Blanco fantasía · puntitos rojos',
+            imagen='productos/variantes/blanco-puntitos.png',
+        )
+
+        response = self.client.get(
+            reverse('producto_detail', args=[producto.pk]),
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, 'Blanco fantasía · puntitos rojos')
+        self.assertContains(response, 'data-image=')
+        self.assertEqual(
+            response.context['opciones_color'][0]['nombre'],
+            'Blanco fantasía · puntitos rojos',
+        )
 
 
 class ReemplazoCatalogoFixtureSafetyTests(TestCase):

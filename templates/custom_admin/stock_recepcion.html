@@ -190,6 +190,14 @@
 					<span style="font-size: 0.82rem; color: #475569;">Stock resultante: <strong id="stock-result-num"
 							style="color: #0f172a; font-weight: 800;">0</strong> u.</span>
 				</div>
+				<div class="mb-3 p-2 rounded" style="background: #f8fafc; border: 1px dashed #cbd5e1;">
+					<label class="field-micro-label d-block mb-1" style="color: #334155;">CARGA POR BLOQUE (Ej: 2 XL, 4 L, 1 M)</label>
+					<div class="input-group input-group-sm">
+						<input type="text" id="bloque-dictado-input" class="form-control" placeholder="2 XL, 4 L" autocomplete="off">
+						<button type="button" class="btn btn-dark fw-bold" id="btn-sumar-bloque">Sumar bloque</button>
+					</div>
+					<div id="bloque-dictado-preview" class="small text-primary mt-1" style="min-height: 18px;"></div>
+				</div>
 				<div class="quantity-control-row">
 					<button type="button" class="btn-qty-large" id="btn-qty-minus">-</button>
 					<input type="number" name="cantidad" id="{{ form.cantidad.id_for_label }}"
@@ -1793,6 +1801,108 @@
 				if (suggested) colorNombreInput.value = suggested;
 			});
 		}
+	})();
+</script>
+<script>
+	(function() {
+		const inputEl = document.getElementById('bloque-dictado-input');
+		const previewEl = document.getElementById('bloque-dictado-preview');
+		const btnEl = document.getElementById('btn-sumar-bloque');
+		const talleSelect = document.getElementById('{{ form.talle.id_for_label }}');
+		const colorSelect = document.getElementById('{{ form.color.id_for_label }}');
+		const codigoInput = document.getElementById('{{ form.codigo.id_for_label }}');
+		if (!inputEl || !btnEl || !talleSelect) return;
+
+		function getTalleMap() {
+			const map = {};
+			Array.from(talleSelect.options).forEach(opt => {
+				if (!opt.value) return;
+				const label = opt.textContent.trim().toUpperCase();
+				map[label] = { id: opt.value, label };
+			});
+			return map;
+		}
+
+		function parseBloque(texto) {
+			const talleMap = getTalleMap();
+			const tokens = texto.split(/[,;+\n]+/).map(s => s.trim()).filter(Boolean);
+			const items = [];
+			tokens.forEach(tok => {
+				// Soporta "2 XL", "2xXL", "XL 2"
+				let m = tok.match(/^(\d+)\s*[xX*]?\s*([A-Za-z0-9./-]+)$/);
+				let qty = null;
+				let talleKey = null;
+				if (m) {
+					qty = parseInt(m[1], 10);
+					talleKey = m[2].toUpperCase();
+				} else {
+					m = tok.match(/^([A-Za-z0-9./-]+)\s*[xX*]?\s*(\d+)$/);
+					if (m) {
+						talleKey = m[1].toUpperCase();
+						qty = parseInt(m[2], 10);
+					}
+				}
+				if (qty > 0 && talleKey && talleMap[talleKey]) {
+					items.push({ talle_id: talleMap[talleKey].id, label: talleMap[talleKey].label, cantidad: qty });
+				}
+			});
+			return items;
+		}
+
+		function renderPreview() {
+			const items = parseBloque(inputEl.value);
+			if (!inputEl.value.trim()) {
+				previewEl.textContent = '';
+				return;
+			}
+			previewEl.textContent = items.length
+				? 'Se sumará: ' + items.map(i => `+${i.cantidad} ${i.label}`).join(' · ')
+				: 'Formato: "2 XL, 4 L"';
+		}
+
+		inputEl.addEventListener('input', renderPreview);
+		inputEl.addEventListener('keydown', e => {
+			if (e.key === 'Enter') {
+				e.preventDefault();
+				btnEl.click();
+			}
+		});
+
+		btnEl.addEventListener('click', async () => {
+			const codigo = (codigoInput?.value || '').trim();
+			const colorId = colorSelect?.value;
+			const items = parseBloque(inputEl.value);
+			if (!codigo) { alert('Primero escaneá o seleccioná un artículo.'); return; }
+			if (!colorId) { alert('Seleccioná un color.'); return; }
+			if (!items.length) { alert('Ingresá al menos un talle y cantidad (ej: 2 XL, 4 L).'); return; }
+
+			btnEl.disabled = true;
+			try {
+				const resp = await fetch("{% url 'api_sumar_stock_bloque' %}", {
+					method: 'POST',
+					headers: {
+						'Content-Type': 'application/json',
+						'X-CSRFToken': '{{ csrf_token }}'
+					},
+					body: JSON.stringify({ codigo, color_id: colorId, items })
+				});
+				const data = await resp.json();
+				if (!resp.ok || !data.success) {
+					alert(data.error || 'No se pudo sumar el bloque.');
+					return;
+				}
+				inputEl.value = '';
+				previewEl.textContent = data.mensaje;
+				// Refrescar tabla/matriz si existe
+				if (typeof window.location !== 'undefined') {
+					setTimeout(() => window.location.reload(), 600);
+				}
+			} catch (err) {
+				alert('Error de conexión: ' + err.message);
+			} finally {
+				btnEl.disabled = false;
+			}
+		});
 	})();
 </script>
 {% endblock %}

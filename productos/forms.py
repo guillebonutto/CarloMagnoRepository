@@ -17,6 +17,7 @@ from productos.models import (
     Estilo,
     Marca,
     Producto,
+    ProductoColor,
     Talle,
     Tipo,
 )
@@ -215,6 +216,67 @@ class ProductoForm(forms.ModelForm):
                 ],
             ]
         self.fields['talles'].label_from_instance = lambda obj: obj.abbreviation
+        self.variant_color_fields = []
+        if self.is_bound:
+            color_ids = (
+                self.data.getlist('colores')
+                if hasattr(self.data, 'getlist')
+                else self.data.get('colores', ())
+            )
+        else:
+            color_ids = self.initial.get('colores', ())
+        if isinstance(color_ids, (str, int)):
+            color_ids = [color_ids]
+        valid_color_ids = []
+        for color_id in color_ids:
+            try:
+                color_id = int(color_id)
+            except (TypeError, ValueError):
+                continue
+            if color_id > 0:
+                valid_color_ids.append(color_id)
+        if valid_color_ids:
+            colors = Color.objects.filter(pk__in=valid_color_ids).order_by(
+                'order', 'nombre',
+            )
+            existing_variants = {}
+            if self.instance.pk:
+                existing_variants = {
+                    variant.color_id: variant
+                    for variant in ProductoColor.objects.filter(
+                        producto=self.instance,
+                        color__in=colors,
+                    )
+                }
+            for color in colors:
+                variant = existing_variants.get(color.pk)
+                name_field = f'variante_nombre_{color.pk}'
+                image_field = f'variante_imagen_{color.pk}'
+                self.fields[name_field] = forms.CharField(
+                    label=f'Nombre visible para {color.nombre}',
+                    required=False,
+                    max_length=100,
+                    initial=variant.nombre if variant else '',
+                    widget=forms.TextInput(attrs={
+                        'class': 'form-control',
+                        'placeholder': f'{color.nombre} fantasía · puntitos rojos',
+                    }),
+                )
+                self.fields[image_field] = forms.ImageField(
+                    label=f'Foto de {color.nombre}',
+                    required=False,
+                    widget=forms.ClearableFileInput(attrs={
+                        'accept': 'image/*',
+                        'class': 'form-control',
+                    }),
+                )
+                self.variant_color_fields.append({
+                    'id': color.pk,
+                    'color': color,
+                    'name_field': self[name_field],
+                    'image_field': self[image_field],
+                    'instance': variant,
+                })
 
     def save(self, commit=True):
         product = super().save(commit=False)
@@ -238,6 +300,21 @@ class ProductoForm(forms.ModelForm):
                 self.cleaned_data['colores'],
                 self.cleaned_data['talles'],
             )
+            for color in self.cleaned_data['colores']:
+                variant, _ = ProductoColor.objects.get_or_create(
+                    producto=product,
+                    color=color,
+                )
+                variant.nombre = self.cleaned_data.get(
+                    f'variante_nombre_{color.pk}',
+                    variant.nombre,
+                )
+                uploaded_image = self.cleaned_data.get(
+                    f'variante_imagen_{color.pk}',
+                )
+                if uploaded_image:
+                    variant.imagen = uploaded_image
+                variant.save()
         return product
 
 

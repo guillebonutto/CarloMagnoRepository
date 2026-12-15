@@ -39,6 +39,10 @@
         align-items: center;
         justify-content: center;
     }
+    .carousel-item-color.has-variant-image {
+        background-position: center;
+        background-size: cover;
+    }
     .carousel-item-color.active { border: 3px solid #8b0000; }
     .carousel-spacer { flex: 0 0 calc(50% - 25px - 15px); }
 
@@ -166,15 +170,19 @@
         <hr class="my-4" style="border-color: #eee;">
 
         <!-- 3D COLOR CAROUSEL -->
-        <span class="selector-label-mobile">COLOR: <span id="selectedColorName" class="text-dark">{% if colores_disponibles %}{{ colores_disponibles.0.nombre|upper }}{% else %}SELECCIONAR{% endif %}</span></span>
+        <span class="selector-label-mobile">COLOR / DISEÑO: <span id="selectedColorName" class="text-dark">{% if opciones_color %}{{ opciones_color.0.nombre|upper }}{% else %}SELECCIONAR{% endif %}</span></span>
         <div class="color-carousel-wrapper" style="margin-left: -20px; margin-right: -20px;">
             <div class="color-carousel-container" id="colorCarousel">
                 <div class="carousel-spacer"></div>
-                {% for color in colores_disponibles %}
+                {% for opcion in opciones_color %}
                 <div class="carousel-item-color color-swatch" 
-                     data-name="{{ color.nombre }}" 
-                     data-id="{{ color.id }}"
-                     data-color="{{ color.hex_code }}"></div>
+                     data-name="{{ opcion.nombre }}"
+                     data-id="{{ opcion.color.id }}"
+                     data-color="{{ opcion.color.hex_code }}"
+                     {% if opcion.imagen %}data-image="{{ opcion.imagen|imagen_url }}"{% endif %}
+                     role="button"
+                     tabindex="0"
+                     aria-label="{{ opcion.nombre }}"></div>
                 {% endfor %}
                 <div class="carousel-spacer"></div>
             </div>
@@ -262,9 +270,59 @@
     const nameTxt = document.getElementById('selectedColorName');
 
     // Apply colors from data-color attribute to avoid IDE errors
-    items.forEach(item => { if(item.dataset.color) item.style.backgroundColor = item.dataset.color; });
+    items.forEach(item => {
+        if (item.dataset.image) {
+            item.style.backgroundImage = `url("${item.dataset.image}")`;
+            item.classList.add('has-variant-image');
+        } else if (item.dataset.color) {
+            item.style.backgroundColor = item.dataset.color;
+        }
+    });
     let selColor = "{{ colores_disponibles.0.id|default:'' }}";
     let selTalle = "{{ talles_disponibles.0.id|default:'' }}";
+    const defaultProductImage = "{{ producto.imagen|imagen_url }}";
+    const firstThumbImage = document.querySelector('.thumb-mobile img');
+
+    function updateMainImage(imageUrl, alt) {
+        let image = document.getElementById('mainImg');
+        if (imageUrl) {
+            if (image && image.tagName !== 'IMG') {
+                const replacement = document.createElement('img');
+                replacement.id = 'mainImg';
+                replacement.className = 'main-img-mobile';
+                image.replaceWith(replacement);
+                image = replacement;
+            }
+            if (image) {
+                image.src = imageUrl;
+                image.alt = alt;
+            }
+        } else if (image && defaultProductImage) {
+            image.src = defaultProductImage;
+            image.alt = "{{ producto.nombre|escapejs }}";
+        } else if (image && image.tagName === 'IMG') {
+            const placeholder = document.createElement('div');
+            placeholder.id = 'mainImg';
+            placeholder.className =
+                'main-img-mobile d-flex align-items-center justify-content-center bg-light';
+            const icon = document.createElement('i');
+            icon.className = 'fas fa-image fa-3x text-muted';
+            placeholder.appendChild(icon);
+            image.replaceWith(placeholder);
+        }
+        if (firstThumbImage && (imageUrl || defaultProductImage)) {
+            firstThumbImage.src = imageUrl || defaultProductImage;
+        }
+    }
+
+    function selectColor(item) {
+        selColor = item.dataset.id;
+        nameTxt.textContent = item.dataset.name.toUpperCase();
+        updateMainImage(
+            item.dataset.image || defaultProductImage,
+            "{{ producto.nombre|escapejs }} - " + item.dataset.name,
+        );
+    }
 
     const updateCarousel = () => {
         if(!carousel) return;
@@ -292,13 +350,23 @@
         if (closest && minDistance < 35) {
             items.forEach(i => i.classList.remove('active'));
             closest.classList.add('active');
-            selColor = closest.dataset.id;
-            nameTxt.textContent = closest.dataset.name.toUpperCase();
+            selectColor(closest);
         }
     };
 
     if(carousel) {
         carousel.addEventListener('scroll', updateCarousel);
+        items.forEach(item => {
+            item.addEventListener('click', () => {
+                item.scrollIntoView({ behavior: 'smooth', block: 'nearest', inline: 'center' });
+            });
+            item.addEventListener('keydown', event => {
+                if (event.key === 'Enter' || event.key === ' ') {
+                    event.preventDefault();
+                    item.scrollIntoView({ behavior: 'smooth', block: 'nearest', inline: 'center' });
+                }
+            });
+        });
         // Initial set
         setTimeout(() => {
             if(items.length > 0) {
