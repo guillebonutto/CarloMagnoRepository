@@ -145,6 +145,7 @@ class ProductoForm(forms.ModelForm):
             'precio',
             'categoria',
             'marca',
+            'marcas',
             'corte_calce',
             'calce',
             'estilo',

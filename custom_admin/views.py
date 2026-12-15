@@ -2539,7 +2539,7 @@ def imprimir_etiquetas(request):
     productos = (
         Producto.objects
         .select_related('marca', 'categoria', 'estilo', 'tipo')
-        .prefetch_related('stock_items__color', 'stock_items__talle')
+        .prefetch_related('marcas', 'stock_items__color', 'stock_items__talle')
         .order_by('nombre')
     )
 
@@ -2554,12 +2554,15 @@ def imprimir_etiquetas(request):
                 'talle': s.talle.abbreviation or s.talle.nombre,
                 'stock': s.stock,
             })
+        marcas_list = [m.nombre for m in p.marcas.all()]
+        if p.marca and p.marca.nombre not in marcas_list:
+            marcas_list.insert(0, p.marca.nombre)
         productos_data.append({
             'id': p.id,
             'codigo': p.codigo or f"CM-{p.id:04d}",
             'nombre': p.nombre,
             'precio': float(p.precio),
-            'marca': p.marca.nombre if p.marca else '',
+            'marca': ', '.join(marcas_list),
             'estilo': p.estilo.nombre if p.estilo else '',
             'tipo': p.tipo.nombre if p.tipo else '',
             'esta_activo': p.esta_activo,

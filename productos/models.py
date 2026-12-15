@@ -227,6 +227,12 @@ class Producto(models.Model):
         related_name='productos',
         verbose_name='Marca'
     )
+    marcas = models.ManyToManyField(
+        Marca,
+        blank=True,
+        related_name='productos_multi',
+        verbose_name='Marcas asociadas'
+    )
     imagen = models.ImageField(
         upload_to='productos/', 
         null=True, 
