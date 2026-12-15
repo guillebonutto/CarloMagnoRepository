@@ -268,15 +268,26 @@ class Producto(models.Model):
             return
 
         database = self._state.db or 'default'
-        with transaction.atomic(using=database):
-            for color in colores:
-                for talle in talles:
-                    ProductoStock.objects.using(database).get_or_create(
-                        producto_id=self.pk,
-                        color_id=color.pk,
-                        talle_id=talle.pk,
-                        defaults={'stock': 0},
-                    )
+        existentes = set(
+            ProductoStock.objects.using(database)
+            .filter(producto_id=self.pk)
+            .values_list('color_id', 'talle_id')
+        )
+        nuevos = [
+            ProductoStock(
+                producto_id=self.pk,
+                color_id=color.pk,
+                talle_id=talle.pk,
+                stock=0,
+            )
+            for color in colores
+            for talle in talles
+            if (color.pk, talle.pk) not in existentes
+        ]
+        if nuevos:
+            with transaction.atomic(using=database):
+                ProductoStock.objects.using(database).bulk_create(nuevos, ignore_conflicts=True)
+            self.sync_active_status_with_stock()
 
     def sync_active_status_with_stock(self):
         database = self._state.db or 'default'
