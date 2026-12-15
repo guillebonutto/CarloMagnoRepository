@@ -1010,27 +1010,27 @@
 
                 cmds.push('CLS');
                 if (topLeft) {
-                    cmds.push(`TEXT ${14 + ox},${10 + oy},"1",0,1,1,"${tsplEscape(topLeft.slice(0, 22))}"`);
+                    cmds.push(`TEXT ${16 + ox},${18 + oy},"1",0,1,1,"${tsplEscape(topLeft.slice(0, 22))}"`);
                 }
                 if (showPrice && item.precio !== null && item.precio !== undefined && item.precio !== '') {
-                    cmds.push(`TEXT ${345 + ox},${10 + oy},"2",0,1,1,"${formatPrice(item.precio)}"`);
+                    cmds.push(`TEXT ${295 + ox},${18 + oy},"2",0,1,1,"${formatPrice(item.precio)}"`);
                 }
-                cmds.push(`TEXT ${14 + ox},${34 + oy},"2",0,1,1,"${nombre}"`);
+                cmds.push(`TEXT ${16 + ox},${42 + oy},"2",0,1,1,"${nombre}"`);
                 if (showVariant && variantStr) {
-                    cmds.push(`TEXT ${14 + ox},${62 + oy},"1",0,1,1,"${variantStr}"`);
+                    cmds.push(`TEXT ${16 + ox},${68 + oy},"1",0,1,1,"${variantStr}"`);
                 }
 
                 if (showBarcode) {
                     const ean13 = toEan13(codigo);
-                    cmds.push(`BARCODE ${14 + ox},${90 + oy},"EAN13",68,0,0,2,2,"${ean13}"`);
-                    cmds.push(`TEXT ${14 + ox},${164 + oy},"1",0,1,1,"${tsplEscape(codigo)}"`);
+                    cmds.push(`BARCODE ${16 + ox},${94 + oy},"EAN13",64,0,0,2,2,"${ean13}"`);
+                    cmds.push(`TEXT ${16 + ox},${164 + oy},"1",0,1,1,"${tsplEscape(codigo)}"`);
                 } else {
-                    cmds.push(`TEXT ${14 + ox},${110 + oy},"2",0,1,1,"${tsplEscape(codigo)}"`);
+                    cmds.push(`TEXT ${16 + ox},${110 + oy},"2",0,1,1,"${tsplEscape(codigo)}"`);
                 }
 
                 if (showQr) {
                     const qrData = getQrContent(item);
-                    cmds.push(`QRCODE ${330 + ox},${86 + oy},L,3,A,0,"${tsplEscape(qrData)}"`);
+                    cmds.push(`QRCODE ${295 + ox},${88 + oy},L,3,A,0,"${tsplEscape(qrData)}"`);
                 }
                 cmds.push(`PRINT ${qty},1`);
             });
