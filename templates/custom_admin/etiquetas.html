@@ -1013,7 +1013,7 @@
                     cmds.push(`TEXT ${16 + ox},${18 + oy},"1",0,1,1,"${tsplEscape(topLeft.slice(0, 22))}"`);
                 }
                 if (showPrice && item.precio !== null && item.precio !== undefined && item.precio !== '') {
-                    cmds.push(`TEXT ${295 + ox},${18 + oy},"2",0,1,1,"${formatPrice(item.precio)}"`);
+                    cmds.push(`TEXT ${240 + ox},${18 + oy},"2",0,1,1,"${formatPrice(item.precio)}"`);
                 }
                 cmds.push(`TEXT ${16 + ox},${42 + oy},"2",0,1,1,"${nombre}"`);
                 if (showVariant && variantStr) {
@@ -1029,7 +1029,7 @@
 
                 if (showQr) {
                     const qrData = getQrContent(item);
-                    cmds.push(`QRCODE ${295 + ox},${88 + oy},L,3,A,0,"${tsplEscape(qrData)}"`);
+                    cmds.push(`QRCODE ${240 + ox},${92 + oy},L,2,A,0,"${tsplEscape(qrData)}"`);
                 }
                 cmds.push(`PRINT ${qty},1`);
             });
