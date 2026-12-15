@@ -1,0 +1,78 @@
+{% extends 'custom_admin/base.html' %}
+{% block title %}Corte y calce | Carlo Magno{% endblock %}
+
+{% block content %}
+<div class="container-fluid py-4">
+	<div class="d-flex justify-content-between align-items-center mb-4">
+		<div>
+			<h1 class="h3 mb-1">Corte y calce</h1>
+			<p class="text-muted mb-0">Administrá las combinaciones que se asignan a los productos.</p>
+		</div>
+	</div>
+
+	<div class="card mb-4">
+		<div class="card-header"><strong>Agregar combinación</strong></div>
+		<div class="card-body">
+			<form method="post" class="row g-3 align-items-end">
+				{% csrf_token %}
+				<div class="col-md-5">
+					<label class="form-label" for="{{ form.corte.id_for_label }}">Corte</label>
+					{{ form.corte }}
+				</div>
+				<div class="col-md-5">
+					<label class="form-label" for="{{ form.calce.id_for_label }}">Calce</label>
+					{{ form.calce }}
+				</div>
+				<div class="col-md-2">
+					<button type="submit" class="btn btn-primary w-100">Agregar</button>
+				</div>
+			</form>
+		</div>
+	</div>
+
+	<div class="card">
+		<div class="card-header"><strong>Combinaciones existentes</strong></div>
+		<div class="table-responsive">
+			<table class="table table-hover align-middle mb-0">
+				<thead>
+					<tr>
+						<th>Corte</th>
+						<th>Calce</th>
+						<th>Productos</th>
+						<th class="text-end">Acciones</th>
+					</tr>
+				</thead>
+				<tbody>
+					{% for combinacion in combinaciones %}
+					<tr>
+						<td>
+							<form id="edit-combo-{{ combinacion.pk }}" method="post">
+								{% csrf_token %}
+								<input type="hidden" name="action" value="edit">
+								<input type="hidden" name="combinacion_id" value="{{ combinacion.pk }}">
+							</form>
+							<input form="edit-combo-{{ combinacion.pk }}" class="form-control" name="corte" maxlength="100" value="{{ combinacion.corte }}" aria-label="Corte">
+						</td>
+						<td><input form="edit-combo-{{ combinacion.pk }}" class="form-control" name="calce" maxlength="100" value="{{ combinacion.calce }}" aria-label="Calce"></td>
+						<td>{{ combinacion.productos_count }}</td>
+						<td class="text-end">
+							<button form="edit-combo-{{ combinacion.pk }}" type="submit" class="btn btn-outline-primary btn-sm">Guardar</button>
+								{% if not combinacion.productos_count %}
+								<form method="post" class="d-inline" onsubmit="return confirm('¿Eliminar esta combinación?');">
+									{% csrf_token %}
+									<input type="hidden" name="action" value="delete">
+									<input type="hidden" name="combinacion_id" value="{{ combinacion.pk }}">
+									<button type="submit" class="btn btn-outline-danger btn-sm" aria-label="Eliminar combinación">🗑</button>
+								</form>
+								{% endif %}
+						</td>
+					</tr>
+					{% empty %}
+					<tr><td colspan="4" class="text-center text-muted py-4">Todavía no hay combinaciones guardadas.</td></tr>
+					{% endfor %}
+				</tbody>
+			</table>
+		</div>
+	</div>
+</div>
+{% endblock %}

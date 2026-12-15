@@ -9,7 +9,57 @@ from productos.cache_keys import (
     PRODUCT_FORM_CHOICES_CACHE_KEY,
     PRODUCT_FORM_CHOICES_CACHE_TIMEOUT,
 )
-from productos.models import Calce, Categoria, Color, Estilo, Marca, Producto, Talle, Tipo
+from productos.models import (
+    Calce,
+    Categoria,
+    Color,
+    CorteCalce,
+    Estilo,
+    Marca,
+    Producto,
+    Talle,
+    Tipo,
+)
+
+
+class CorteCalceForm(forms.ModelForm):
+    class Meta:
+        model = CorteCalce
+        fields = ['corte', 'calce']
+        widgets = {
+            'corte': forms.TextInput(attrs={
+                'maxlength': 100,
+                'class': 'form-control',
+            }),
+            'calce': forms.TextInput(attrs={
+                'maxlength': 100,
+                'class': 'form-control',
+            }),
+        }
+
+    def clean(self):
+        cleaned_data = super().clean()
+        corte = (cleaned_data.get('corte') or '').strip()
+        calce = (cleaned_data.get('calce') or '').strip()
+        corte = corte[:1].upper() + corte[1:]
+        calce = calce[:1].upper() + calce[1:]
+        if not corte and not calce:
+            raise forms.ValidationError(
+                'Ingresá al menos un corte o un calce para crear la combinación.',
+            )
+        duplicados = CorteCalce.objects.filter(
+            corte__iexact=corte,
+            calce__iexact=calce,
+        )
+        if self.instance.pk:
+            duplicados = duplicados.exclude(pk=self.instance.pk)
+        if duplicados.exists():
+            raise forms.ValidationError(
+                'Ya existe esta combinación de corte y calce.',
+            )
+        cleaned_data['corte'] = corte
+        cleaned_data['calce'] = calce
+        return cleaned_data
 
 
 def _product_form_choices():
@@ -49,9 +99,9 @@ def _product_form_choices():
                 'pk', 'abbreviation',
             ),
         ),
-        'estilos': list(
-            Estilo.objects.order_by('order', 'nombre').values_list(
-                'pk', 'nombre', 'esta_activo',
+        'corte_calces': list(
+            CorteCalce.objects.order_by('corte', 'calce').values_list(
+                'pk', 'corte', 'calce',
             ),
         ),
         'tipos': list(
@@ -71,6 +121,7 @@ def _product_form_choices():
 
 
 class ProductoForm(forms.ModelForm):
+    calce = forms.CharField(required=False, widget=forms.HiddenInput())
     colores = forms.ModelMultipleChoiceField(
         queryset=Color.objects.all(),
         widget=forms.CheckboxSelectMultiple(),
@@ -93,6 +144,7 @@ class ProductoForm(forms.ModelForm):
             'precio',
             'categoria',
             'marca',
+            'corte_calce',
             'calce',
             'estilo',
             'tipo',
@@ -102,16 +154,14 @@ class ProductoForm(forms.ModelForm):
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
-        calce_choices = list(Producto.CALCE_CHOICES)
-        known_calces = {value for value, _ in calce_choices}
-        calce_choices.extend(
-            (nombre, nombre)
-            for nombre in Calce.objects.order_by('nombre').values_list(
-                'nombre', flat=True,
-            )
-            if nombre not in known_calces
+        self.fields['estilo'].widget = forms.HiddenInput()
+        self.fields['corte_calce'].queryset = CorteCalce.objects.order_by(
+            'corte', 'calce',
         )
-        self.fields['calce'].choices = [('', '---------'), *calce_choices]
+        self.fields['corte_calce'].label = 'Corte y calce'
+        self.fields['corte_calce'].help_text = (
+            'Elegí la combinación de corte y calce del producto.'
+        )
         self.fields['colores'].label_from_instance = lambda obj: format_html(
             '<span class="color-swatch" style="background-color: {};" aria-hidden="true"></span>'
             '<span class="color-option-name">{}</span>',
@@ -128,21 +178,6 @@ class ProductoForm(forms.ModelForm):
             'Elegí la prenda, por ejemplo: Sastrería > Pantalones, '
             'Sweaters / Tejidos > Polera o Buzos > Polerón.'
         )
-        self.fields['calce'].help_text = (
-            'Recto: cae derecho. Semichupín: ajustado sin apretar. '
-            'Chupín: bien ajustado. Holgado: más amplio. '
-            'Pinzado: uno o dos pliegues delanteros.'
-        )
-        self.fields['estilo'].label = 'Corte (opcional)'
-        self.fields['estilo'].help_text = (
-            'Moldería del producto: Clásico, Corte Chino o Slim / Entallado.'
-        )
-        estilo_filter = Q(esta_activo=True)
-        if self.instance.estilo_id:
-            estilo_filter |= Q(pk=self.instance.estilo_id)
-        self.fields['estilo'].queryset = Estilo.objects.filter(
-            estilo_filter,
-        ).order_by('order', 'nombre')
         tipo_filter = Q(esta_activo=True)
         if self.instance.tipo_id:
             tipo_filter |= Q(pk=self.instance.tipo_id)
@@ -161,12 +196,14 @@ class ProductoForm(forms.ModelForm):
                 ('', self.fields['marca'].empty_label),
                 *catalog_choices['marcas'],
             ]
-            self.fields['estilo'].choices = [
-                ('', self.fields['estilo'].empty_label),
+            self.fields['corte_calce'].choices = [
+                ('', self.fields['corte_calce'].empty_label),
                 *[
-                    (pk, nombre)
-                    for pk, nombre, esta_activo in catalog_choices['estilos']
-                    if esta_activo or pk == self.instance.estilo_id
+                    (
+                        pk,
+                        str(CorteCalce(corte=corte, calce=calce)),
+                    )
+                    for pk, corte, calce in catalog_choices['corte_calces']
                 ],
             ]
             self.fields['tipo'].choices = [
@@ -180,8 +217,23 @@ class ProductoForm(forms.ModelForm):
         self.fields['talles'].label_from_instance = lambda obj: obj.abbreviation
 
     def save(self, commit=True):
-        product = super().save(commit=commit)
+        product = super().save(commit=False)
+        if 'corte_calce' in self.data:
+            product.corte_calce = self.cleaned_data.get('corte_calce')
+        elif 'calce' in self.data or 'estilo' in self.data:
+            corte = self.cleaned_data.get('estilo')
+            calce = self.cleaned_data.get('calce') or ''
+            if corte or calce:
+                product.corte_calce, _ = CorteCalce.objects.get_or_create(
+                    corte=corte.nombre if corte else '',
+                    calce=calce,
+                )
+            else:
+                product.corte_calce = None
+        product.sync_corte_calce_fields()
         if commit:
+            product.save()
+            self.save_m2m()
             product.sync_stock_variants(
                 self.cleaned_data['colores'],
                 self.cleaned_data['talles'],
@@ -220,10 +272,16 @@ class IngresoStockPorLectorForm(forms.Form):
         label='Talle',
         queryset=Talle.objects.filter(esta_activo=True).order_by('order', 'nombre'),
     )
+    corte_calce = forms.ModelChoiceField(
+        label='Corte y calce',
+        queryset=CorteCalce.objects.order_by('corte', 'calce'),
+        required=False,
+    )
     calce = forms.ChoiceField(
         label='Calce / fit',
         choices=[('', '---------'), *Producto.CALCE_CHOICES],
         required=False,
+        widget=forms.HiddenInput(),
     )
     marca = forms.ModelChoiceField(
         label='Marca',
@@ -234,6 +292,7 @@ class IngresoStockPorLectorForm(forms.Form):
         label='Corte (opcional)',
         queryset=Estilo.objects.filter(esta_activo=True).order_by('order', 'nombre'),
         required=False,
+        widget=forms.HiddenInput(),
     )
     tipo = forms.ModelChoiceField(
         label='Tipo de tela',
@@ -253,6 +312,9 @@ class IngresoStockPorLectorForm(forms.Form):
             if nombre not in known_calces
         )
         self.fields['calce'].choices = [('', '---------'), *calce_choices]
+        self.fields['corte_calce'].queryset = CorteCalce.objects.order_by(
+            'corte', 'calce',
+        )
         self.fields['talle'].widget.attrs['data-full-names'] = json.dumps(
             list(
                 self.fields['talle'].queryset.values_list('nombre', flat=True),

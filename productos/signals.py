@@ -6,7 +6,16 @@ from .cache_keys import (
     PRODUCT_FORM_CHOICES_CACHE_KEY,
     PRODUCT_LIST_FILTERS_CACHE_KEY,
 )
-from .models import Categoria, Color, Estilo, Marca, Producto, Talle, Tipo
+from .models import (
+    Categoria,
+    Color,
+    CorteCalce,
+    Estilo,
+    Marca,
+    Producto,
+    Talle,
+    Tipo,
+)
 
 
 def invalidate_product_list_filters(sender, using, **kwargs):
@@ -35,7 +44,7 @@ def register():
             sender=model,
             dispatch_uid=f'product-list-filters-delete-{model._meta.label_lower}',
         )
-    for model in (Categoria, Color, Estilo, Marca, Talle, Tipo):
+    for model in (Categoria, Color, CorteCalce, Estilo, Marca, Talle, Tipo):
         post_save.connect(
             invalidate_product_form_choices,
             sender=model,

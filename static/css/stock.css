@@ -1264,6 +1264,89 @@
     line-height: 1.25;
 }
 
+input.detected-product-name {
+    display: block;
+    width: 100%;
+    max-width: 520px;
+    padding: 5px 8px;
+    border: 1px solid #dbe2ea;
+    border-radius: 7px;
+    background: #fff;
+    font: inherit;
+    font-size: 1.08rem;
+    font-weight: 800;
+    line-height: 1.25;
+}
+
+input.detected-product-name:focus {
+    border-color: #7f1d1d;
+    outline: 3px solid rgba(127, 29, 29, 0.12);
+}
+
+input.detected-product-name:disabled {
+    background: #f8fafc;
+    color: #64748b;
+}
+
+.stock-matrix-help {
+    margin: -4px 0 12px;
+    color: #64748b;
+    font-size: 0.82rem;
+}
+
+.stock-matrix-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(100px, 1fr));
+    gap: 10px;
+}
+
+.stock-matrix-field {
+    display: grid;
+    gap: 6px;
+    padding: 10px;
+    border: 1px solid #e2e8f0;
+    border-radius: 10px;
+    background: #f8fafc;
+    color: #334155;
+    font-size: 0.8rem;
+    font-weight: 700;
+}
+
+.stock-matrix-field input {
+    width: 100%;
+    min-width: 0;
+    min-height: 38px;
+    padding: 6px 8px;
+    border: 1px solid #cbd5e1;
+    border-radius: 7px;
+    color: #0f172a;
+    font: inherit;
+    font-size: 0.95rem;
+}
+
+.stock-matrix-empty {
+    color: #64748b;
+    font-size: 0.85rem;
+}
+
+.btn-save-stock-matrix {
+    min-height: 34px;
+    padding: 6px 12px;
+    border: 0;
+    border-radius: 8px;
+    background: #7f1d1d;
+    color: #fff;
+    font: inherit;
+    font-size: 0.8rem;
+    font-weight: 700;
+    cursor: pointer;
+}
+
+.btn-save-stock-matrix:disabled {
+    background: #cbd5e1;
+    cursor: not-allowed;
+}
+
 .detected-product-sku-row {
     display: flex;
     align-items: center;
@@ -1675,11 +1758,15 @@
 }
 
 .recent-scans-link {
+    padding: 0;
+    border: 0;
+    background: transparent;
     font-size: 0.78rem;
     color: #7f1d1d;
     font-weight: 700;
     text-decoration: none;
     cursor: pointer;
+    font-family: inherit;
 }
 
 .recent-scans-link:hover {
@@ -1690,6 +1777,8 @@
     display: flex;
     flex-direction: column;
     gap: 8px;
+    max-height: 360px;
+    overflow-y: auto;
 }
 
 .recent-scan-item {
@@ -1765,6 +1854,11 @@
     color: #dc2626;
     border-color: #fca5a5;
     background: #fef2f2;
+}
+
+.btn-undo-scan:disabled {
+    opacity: 0.55;
+    cursor: wait;
 }
 
 /* Fixed Bottom Submit Bar */

@@ -22,6 +22,7 @@ from productos.models import (
     Categoria,
     Cliente,
     Color,
+    CorteCalce,
     Estilo,
     Marca,
     MovimientoCaja,
@@ -274,6 +275,9 @@ class PanelProductEditTests(TestCase):
         chino = Categoria.objects.create(nombre='Chino', parent=pants)
         self.product.categoria = chino
         self.product.save(update_fields=['categoria'])
+        CorteCalce.objects.create(corte='Corte Chino', calce='RECTO')
+        CorteCalce.objects.create(corte='Clásico', calce='PINZADO')
+        CorteCalce.objects.create(corte='Slim / Entallado', calce='SEMICHUPIN')
 
         list_response = self.client.get(reverse('admin_productos'))
         self.assertContains(list_response, 'Pantalones &gt; Chino')
@@ -282,35 +286,33 @@ class PanelProductEditTests(TestCase):
             reverse('editar_producto', args=[self.product.pk]),
         )
         self.assertContains(edit_response, 'Categoría / subcategoría')
-        self.assertContains(edit_response, 'Recto (Regular / Straight)')
-        self.assertContains(edit_response, 'Pinzado (Pleated)')
-        self.assertContains(edit_response, 'Corte Chino')
-        self.assertContains(edit_response, 'Slim / Entallado')
+        self.assertContains(edit_response, 'Corte y calce')
+        self.assertContains(edit_response, 'Corte Chino / Recto (Regular / Straight)')
+        self.assertContains(edit_response, 'Clásico / Pinzado (Pleated)')
+        self.assertContains(edit_response, 'Slim / Entallado / Semichupín (Slim Fit)')
 
-    def test_edit_product_marks_calce_and_corte_with_asterisks(self):
+    def test_edit_product_shows_one_combined_cut_and_fit_field(self):
         response = self.client.get(
             reverse('editar_producto', args=[self.product.pk]),
         )
 
-        self.assertContains(response, 'Calce / fit *')
-        self.assertContains(response, 'Corte *')
-        self.assertNotContains(response, '(opcional)')
+        self.assertContains(response, 'Corte y calce')
+        self.assertNotContains(response, 'Calce / fit *')
+        self.assertNotContains(response, 'Corte *</label>')
 
-    def test_new_product_form_has_quick_add_for_calce_brand_and_cut(self):
+    def test_new_product_form_has_quick_add_for_combination_and_brand(self):
         response = self.client.get(reverse('agregar_producto'))
 
         self.assertEqual(response.status_code, 200)
         self.assertContains(response, '>+ Marca</button>')
-        self.assertContains(response, '>+ Calce</button>')
-        self.assertContains(response, '>+ Corte</button>')
+        self.assertContains(response, '>+ Corte y calce</button>')
         self.assertContains(response, 'id="catalog-quick-add-error"')
         self.assertContains(response, reverse('api_agregar_marca_recepcion'))
-        self.assertContains(response, reverse('api_agregar_calce'))
-        self.assertContains(response, reverse('api_agregar_estilo'))
+        self.assertContains(response, reverse('api_agregar_corte_calce'))
 
     def test_new_product_redirects_to_stock_matrix_for_selected_variants(self):
         color = Color.objects.create(nombre='Verde producto nuevo', hex_code='#008000')
-        talle = Talle.objects.create(nombre='Grande producto nuevo', abbreviation='G')
+        talle = Talle.objects.create(nombre='Grande nuevo', abbreviation='G')
         create_response = self.client.post(
             reverse('agregar_producto'),
             {
@@ -370,24 +372,101 @@ class PanelProductEditTests(TestCase):
             7,
         )
 
-    def test_catalog_menu_opens_calces_page_and_custom_calces_can_be_added(self):
-        response = self.client.get(reverse('calces'))
-
+    def test_catalog_manages_cut_and_fit_as_one_combination(self):
+        response = self.client.get(reverse('cortes_calces'))
         self.assertEqual(response.status_code, 200)
-        self.assertContains(response, 'Gestión de Calces')
-        self.assertContains(response, 'href="{}"'.format(reverse('calces')))
-        self.assertContains(response, 'Recto (Regular / Straight)')
+        self.assertContains(response, 'Corte y calce')
+        self.assertContains(
+            response,
+            'href="{}"'.format(reverse('cortes_calces')),
+        )
 
-        response = self.client.post(reverse('calces'), {'nombre': 'bootcut'})
-
-        self.assertRedirects(response, reverse('calces'))
-        self.assertTrue(Calce.objects.filter(nombre='Bootcut').exists())
-
-        response = self.client.post(reverse('calces'), {'nombre': 'BOOTCUT'})
-
+        response = self.client.post(
+            reverse('cortes_calces'),
+            {'corte': 'corte catalogo 782', 'calce': 'calce catalogo 782'},
+            follow=True,
+        )
         self.assertEqual(response.status_code, 200)
-        self.assertContains(response, 'Ya existe un calce con ese nombre.')
-        self.assertEqual(Calce.objects.filter(nombre__iexact='Bootcut').count(), 1)
+        self.assertTrue(
+            CorteCalce.objects.filter(
+                corte='Corte catalogo 782',
+                calce='Calce catalogo 782',
+            ).exists(),
+            list(response.context['messages']),
+        )
+
+        duplicate = self.client.post(
+            reverse('cortes_calces'),
+            {'corte': 'CORTE CATALOGO 782', 'calce': 'CALCE CATALOGO 782'},
+            follow=True,
+        )
+        self.assertContains(duplicate, 'Ya existe esta combinación')
+
+    def test_product_form_saves_combined_cut_and_fit_to_legacy_fields(self):
+        combinacion = CorteCalce.objects.create(
+            corte='Corte de prueba',
+            calce='RECTO',
+        )
+        response = self.client.post(
+            reverse('agregar_producto'),
+            {
+                'codigo': 'TEST-COMBINED-CUT-FIT',
+                'nombre': 'Producto con combinación',
+                'descripcion': 'Prueba de corte y calce combinados',
+                'precio': '150.00',
+                'corte_calce': str(combinacion.pk),
+                'tipo': '',
+                'talles': [],
+                'colores': [],
+                'esta_activo': 'on',
+            },
+        )
+
+        product = Producto.objects.get(codigo='TEST-COMBINED-CUT-FIT')
+        self.assertRedirects(
+            response,
+            reverse('editar_producto', args=[product.pk]),
+        )
+        self.assertEqual(product.corte_calce, combinacion)
+        self.assertEqual(product.calce, 'RECTO')
+        self.assertEqual(product.estilo.nombre, 'Corte de prueba')
+
+    def test_combined_cut_fit_api_rejects_duplicate_and_empty_values(self):
+        url = reverse('api_agregar_corte_calce')
+        created = self.client.post(url, {'corte': 'Recto', 'calce': 'Slim'})
+        self.assertEqual(created.status_code, 200)
+        self.assertTrue(created.json()['success'])
+
+        duplicate = self.client.post(url, {'corte': 'RECTO', 'calce': 'SLIM'})
+        self.assertEqual(duplicate.status_code, 409)
+
+        empty = self.client.post(url, {'corte': '', 'calce': ''})
+        self.assertEqual(empty.status_code, 400)
+
+    def test_editing_combination_updates_products_legacy_attributes(self):
+        combinacion = CorteCalce.objects.create(
+            corte='Corte anterior',
+            calce='RECTO',
+        )
+        self.product.corte_calce = combinacion
+        self.product.sync_corte_calce_fields()
+        self.product.save(update_fields=['corte_calce', 'calce', 'estilo'])
+
+        response = self.client.post(
+            reverse('cortes_calces'),
+            {
+                'action': 'edit',
+                'combinacion_id': str(combinacion.pk),
+                'corte': 'corte actualizado',
+                'calce': 'holgado',
+            },
+        )
+
+        self.assertRedirects(response, reverse('cortes_calces'))
+        self.product.refresh_from_db()
+        self.assertEqual(self.product.corte_calce.corte, 'Corte actualizado')
+        self.assertEqual(self.product.calce, 'Holgado')
+        self.assertEqual(self.product.estilo.nombre, 'Corte actualizado')
 
     def test_edit_product_color_choices_are_named_and_clickable(self):
         Color.objects.create(nombre='Azul para elegir', hex_code='#0000FF')
@@ -504,7 +583,7 @@ class PanelProductEditTests(TestCase):
             'talles',
             'categoria',
             'marca',
-            'estilo',
+            'corte_calce',
             'tipo',
         )
 
@@ -513,7 +592,7 @@ class PanelProductEditTests(TestCase):
             for name in field_names:
                 list(first_form.fields[name].choices)
 
-        for name in ('categoria', 'marca', 'estilo', 'tipo'):
+        for name in ('categoria', 'marca', 'corte_calce', 'tipo'):
             self.assertEqual(list(first_form.fields[name].choices)[0][0], '')
 
         with self.assertNumQueries(0):
@@ -527,6 +606,14 @@ class PanelProductEditTests(TestCase):
 
         with self.captureOnCommitCallbacks(execute=True):
             Color.objects.create(nombre='Nuevo color')
+
+        self.assertIsNone(cache.get(PRODUCT_FORM_CHOICES_CACHE_KEY))
+
+    def test_combination_changes_invalidate_product_form_choices(self):
+        cache.set(PRODUCT_FORM_CHOICES_CACHE_KEY, {'cached': True}, timeout=30)
+
+        with self.captureOnCommitCallbacks(execute=True):
+            CorteCalce.objects.create(corte='Corte cache', calce='RECTO')
 
         self.assertIsNone(cache.get(PRODUCT_FORM_CHOICES_CACHE_KEY))
 
@@ -841,11 +928,11 @@ class PanelProductEditTests(TestCase):
             'esta_activo': 'on',
         })
 
-        self.assertRedirects(response, reverse('estilos'))
+        self.assertRedirects(response, reverse('cortes_calces'))
         self.assertTrue(Estilo.objects.filter(nombre='Estilo de prueba nuevo').exists())
         self.assertContains(
-            self.client.get(reverse('estilos')),
-            'Estilo de prueba nuevo',
+            self.client.get(reverse('estilos'), follow=True),
+            'Corte y calce',
         )
 
     def test_fabric_types_can_be_managed_from_the_panel(self):
@@ -1328,6 +1415,8 @@ class PanelReceiveStockModificationTests(TestCase):
         )
         self.receive_url = reverse('recibir_stock')
         self.modify_url = reverse('api_modificar_stock')
+        self.matrix_url = reverse('api_actualizar_stock_recepcion')
+        self.undo_url = reverse('api_deshacer_stock')
 
     def _payload(self, **overrides):
         payload = {
@@ -1345,9 +1434,15 @@ class PanelReceiveStockModificationTests(TestCase):
 
         self.assertEqual(page.status_code, 200)
         self.assertContains(page, 'id="btn-modify-stock"')
-        self.assertContains(page, 'Modificar')
+        self.assertContains(page, 'Guardar cambios')
+        self.assertContains(page, 'id="det-name"')
+        self.assertContains(page, 'id="stock-matrix-grid"')
+        self.assertContains(page, 'id="btn-save-stock-matrix"')
+        self.assertContains(page, "deleteButton.title = 'Eliminar este ingreso'")
+        self.assertContains(page, "deleteButton.textContent = '🗑'")
         self.assertContains(page, 'name="marca"')
-        self.assertContains(page, 'id="btn-quick-add-calce"')
+        self.assertContains(page, 'id="btn-quick-add-corte-calce"')
+        self.assertContains(page, 'Corte y calce')
         self.assertContains(page, 'id="btn-quick-add-marca"')
         self.assertContains(page, 'data-duplicate-warning-for="quick-color-nombre"')
         self.assertContains(page, 'data-duplicate-warning-for="quick-talle-abbr"')
@@ -1368,11 +1463,6 @@ class PanelReceiveStockModificationTests(TestCase):
             ('Bootcut', 'Bootcut'),
             self.client.get(self.receive_url).context['form'].fields['calce'].choices,
         )
-        self.assertIn(
-            ('Bootcut', 'Bootcut'),
-            ProductoForm(instance=self.producto).fields['calce'].choices,
-        )
-
         response = self.client.post(
             self.modify_url,
             self._payload(calce='Bootcut'),
@@ -1382,6 +1472,9 @@ class PanelReceiveStockModificationTests(TestCase):
         self.producto.refresh_from_db()
         self.assertEqual(self.producto.calce, 'Bootcut')
         self.assertTrue(Calce.objects.filter(nombre='Bootcut').exists())
+        self.assertTrue(
+            CorteCalce.objects.filter(calce='Bootcut').exists(),
+        )
 
     def test_quick_add_brand_rejects_case_insensitive_duplicate(self):
         url = reverse('api_agregar_marca_recepcion')
@@ -1510,6 +1603,99 @@ class PanelReceiveStockModificationTests(TestCase):
         self.stock.refresh_from_db()
         self.assertEqual(self.stock.stock, 7)
 
+    def test_modify_updates_product_name(self):
+        response = self.client.post(
+            self.modify_url,
+            self._payload(nombre='Camisa corregida'),
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertTrue(response.json()['success'], response.json())
+        self.producto.refresh_from_db()
+        self.assertEqual(self.producto.nombre, 'Camisa corregida')
+        self.assertEqual(response.json()['producto']['nombre'], 'Camisa corregida')
+
+    def test_stock_matrix_sets_exact_quantity_for_each_size_of_selected_color(self):
+        talles_adicionales = Talle.objects.create(
+            nombre='Mediano',
+            abbreviation='M',
+        )
+        ProductoStock.objects.create(
+            producto=self.producto,
+            color=self.color_nuevo,
+            talle=self.talle_viejo,
+            stock=4,
+        )
+        response = self.client.post(
+            self.matrix_url,
+            {
+                'codigo': self.producto.codigo,
+                'color_id': self.color_viejo.pk,
+                'stock_por_talle': json.dumps({
+                    str(self.talle_viejo.pk): 2,
+                    str(talles_adicionales.pk): 9,
+                }),
+            },
+        )
+
+        self.assertEqual(response.status_code, 200, response.json())
+        self.assertTrue(response.json()['success'], response.json())
+        self.assertEqual(
+            ProductoStock.objects.get(
+                producto=self.producto,
+                color=self.color_viejo,
+                talle=self.talle_viejo,
+            ).stock,
+            2,
+        )
+        self.assertEqual(
+            ProductoStock.objects.get(
+                producto=self.producto,
+                color=self.color_viejo,
+                talle=talles_adicionales,
+            ).stock,
+            9,
+        )
+        self.assertEqual(
+            ProductoStock.objects.get(
+                producto=self.producto,
+                color=self.color_nuevo,
+                talle=self.talle_viejo,
+            ).stock,
+            4,
+        )
+
+    def test_stock_matrix_rejects_negative_quantities_without_changing_stock(self):
+        response = self.client.post(
+            self.matrix_url,
+            {
+                'codigo': self.producto.codigo,
+                'color_id': self.color_viejo.pk,
+                'stock_por_talle': json.dumps({
+                    str(self.talle_viejo.pk): -1,
+                }),
+            },
+        )
+
+        self.assertEqual(response.status_code, 400)
+        self.stock.refresh_from_db()
+        self.assertEqual(self.stock.stock, 7)
+
+    def test_undo_rejects_removing_more_units_than_are_available(self):
+        response = self.client.post(
+            self.undo_url,
+            {
+                'producto_id': self.producto.pk,
+                'color_id': self.color_viejo.pk,
+                'talle_id': self.talle_viejo.pk,
+                'cantidad': 8,
+            },
+        )
+
+        self.assertEqual(response.status_code, 409)
+        self.stock.refresh_from_db()
+        self.assertEqual(self.stock.stock, 7)
+
     def test_modify_updates_and_returns_calce(self):
         response = self.client.post(
             self.modify_url,
@@ -1522,6 +1708,27 @@ class PanelReceiveStockModificationTests(TestCase):
         self.producto.refresh_from_db()
         self.assertEqual(self.producto.calce, 'HOLGADO')
         self.assertEqual(data['producto']['calce'], 'HOLGADO')
+
+    def test_modify_saves_the_unified_cut_and_fit_selection(self):
+        combinacion = CorteCalce.objects.create(
+            corte='Corte recepcion',
+            calce='SEMICHUPIN',
+        )
+        response = self.client.post(
+            self.modify_url,
+            self._payload(corte_calce=str(combinacion.pk)),
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertTrue(response.json()['success'], response.json())
+        self.producto.refresh_from_db()
+        self.assertEqual(self.producto.corte_calce, combinacion)
+        self.assertEqual(self.producto.calce, 'SEMICHUPIN')
+        self.assertEqual(self.producto.estilo.nombre, 'Corte recepcion')
+        self.assertEqual(
+            response.json()['producto']['corte_calce_id'],
+            combinacion.pk,
+        )
 
     def test_modify_moves_wrong_variant_to_correct_color_and_size(self):
         response = self.client.post(
@@ -1600,6 +1807,23 @@ class PanelReceiveStockModificationTests(TestCase):
         self.producto.refresh_from_db()
         self.assertEqual(self.producto.marca, self.marca_nueva)
         self.assertEqual(data['producto']['marca_id'], self.marca_nueva.pk)
+
+    def test_receiving_stock_saves_edited_product_name(self):
+        response = self.client.post(
+            self.receive_url,
+            {
+                'codigo': self.producto.codigo,
+                'nombre': 'Nombre corregido al recibir',
+                'color': self.color_viejo.pk,
+                'talle': self.talle_viejo.pk,
+            },
+            HTTP_X_REQUESTED_WITH='XMLHttpRequest',
+        )
+
+        self.assertEqual(response.status_code, 200, response.json())
+        self.assertTrue(response.json()['success'], response.json())
+        self.producto.refresh_from_db()
+        self.assertEqual(self.producto.nombre, 'Nombre corregido al recibir')
 
 
 @override_settings(SYNC_API_TOKEN='test-sync-token')
@@ -1845,6 +2069,9 @@ class NativePosSyncAccountTests(TestCase):
         self.assertEqual(repeated.status_code, 200)
         self.assertIn('OK a65e2746-8f5e-46c2-9d8b-393ed44ae8c1', repeated.content.decode())
         self.assertEqual(Producto.objects.filter(codigo='NATIVE-NEW-001').count(), 1)
+        native_product = Producto.objects.get(codigo='NATIVE-NEW-001')
+        self.assertEqual(native_product.corte_calce.corte, corte.nombre)
+        self.assertEqual(native_product.corte_calce.calce, 'RECTO')
         self.assertEqual(
             ProductoStock.objects.get(
                 producto__codigo='NATIVE-NEW-001',

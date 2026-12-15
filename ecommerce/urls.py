@@ -120,6 +120,7 @@ urlpatterns = [
     path('panel/talles/<int:pk>/eliminar/', admin_views.eliminar_talle, name='eliminar_talle'),
 
     # Cortes
+    path('panel/cortes-calces/', admin_views.cortes_calces, name='cortes_calces'),
     path('panel/estilos/', admin_views.estilos, name='estilos'),
     path('panel/calces/', admin_views.calces, name='calces'),
     path('panel/estilos/agregar/', admin_views.agregar_estilo, name='agregar_estilo'),
@@ -203,11 +204,13 @@ urlpatterns = [
     path('panel/stock/api/color/agregar/', admin_views.api_agregar_color, name='api_agregar_color'),
     path('panel/stock/api/marca/agregar/', admin_views.api_agregar_marca_recepcion, name='api_agregar_marca_recepcion'),
     path('panel/stock/api/calce/agregar/', admin_views.api_agregar_calce, name='api_agregar_calce'),
+    path('panel/stock/api/corte-calce/agregar/', admin_views.api_agregar_corte_calce, name='api_agregar_corte_calce'),
     path('panel/stock/api/talle/agregar/', admin_views.api_agregar_talle, name='api_agregar_talle'),
     path('panel/stock/api/estilo/agregar/', admin_views.api_agregar_estilo, name='api_agregar_estilo'),
     path('panel/stock/api/tipo/agregar/', admin_views.api_agregar_tipo, name='api_agregar_tipo'),
     path('panel/stock/api/producto/crear-rapido/', admin_views.api_crear_producto_rapido, name='api_crear_producto_rapido'),
     path('panel/stock/api/modificar/', admin_views.api_modificar_stock, name='api_modificar_stock'),
+    path('panel/stock/api/actualizar-cantidades/', admin_views.api_actualizar_stock_recepcion, name='api_actualizar_stock_recepcion'),
     path('panel/stock/api/deshacer/', admin_views.api_deshacer_stock, name='api_deshacer_stock'),
 
     # Etiquetas (Xprinter XP-365B 50x25mm)

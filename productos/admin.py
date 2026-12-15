@@ -7,7 +7,7 @@ from django.shortcuts import redirect, render
 from django.urls import path, reverse
 from django.utils.html import format_html
 from .forms import IngresoStockPorLectorForm, ProductoForm
-from .models import Categoria, Color, Estilo, Tipo, Talle, Marca, Producto, ProductoStock, Cliente, GrupoCliente, Direccion, Carrito, CarritoItem, Pedido, PedidoItem, Cupon, MetaMensual, RegistroVisita
+from .models import Categoria, Color, CorteCalce, Estilo, Tipo, Talle, Marca, Producto, ProductoStock, Cliente, GrupoCliente, Direccion, Carrito, CarritoItem, Pedido, PedidoItem, Cupon, MetaMensual, RegistroVisita
 
 @admin.register(Categoria)
 class CategoriaAdmin(admin.ModelAdmin):
@@ -28,6 +28,12 @@ class EstiloAdmin(admin.ModelAdmin):
     list_display = ['nombre', 'order', 'esta_activo']
     list_editable = ['order', 'esta_activo']
     search_fields = ['nombre']
+
+
+@admin.register(CorteCalce)
+class CorteCalceAdmin(admin.ModelAdmin):
+    list_display = ['corte', 'calce']
+    search_fields = ['corte', 'calce']
 
 
 @admin.register(Tipo)
@@ -116,13 +122,20 @@ class ProductoStockInline(admin.TabularInline):  # ← Nombre corregido
 
 @admin.register(Producto)
 class ProductoAdmin(admin.ModelAdmin):  # ← Nombre corregido
-    list_display = ['codigo', 'nombre', 'marca', 'categoria', 'get_calce_display', 'estilo', 'tipo', 'precio', 'esta_activo', 'image_thumbnail', 'colores_display', 'created_at']
-    list_filter = ['esta_activo', 'categoria', 'marca', 'calce', 'estilo', 'tipo', 'stock_items__color', 'stock_items__talle', 'created_at']
-    search_fields = ['codigo', 'nombre', 'descripcion', 'marca__nombre', 'estilo__nombre', 'tipo__nombre']
+    list_display = ['codigo', 'nombre', 'marca', 'categoria', 'corte_calce_display', 'tipo', 'precio', 'esta_activo', 'image_thumbnail', 'colores_display', 'created_at']
+    list_filter = ['esta_activo', 'categoria', 'marca', 'corte_calce', 'tipo', 'stock_items__color', 'stock_items__talle', 'created_at']
+    search_fields = ['codigo', 'nombre', 'descripcion', 'marca__nombre', 'corte_calce__corte', 'corte_calce__calce', 'tipo__nombre']
     inlines = [ProductoStockInline]
     form = ProductoForm
     readonly_fields = ['image_preview', 'created_at', 'updated_at']
     autocomplete_fields = ['marca', 'categoria']
+
+    def get_queryset(self, request):
+        return super().get_queryset(request).select_related('corte_calce')
+
+    @admin.display(description='Corte y calce')
+    def corte_calce_display(self, obj):
+        return obj.corte_calce or '—'
 
     def save_related(self, request, form, formsets, change):
         super().save_related(request, form, formsets, change)
@@ -133,7 +146,7 @@ class ProductoAdmin(admin.ModelAdmin):  # ← Nombre corregido
     
     fieldsets = (
         ('Información básica', {
-            'fields': ('codigo', 'nombre', 'descripcion', 'categoria', 'calce', 'estilo', 'tipo', 'marca', 'precio', 'esta_activo'),
+            'fields': ('codigo', 'nombre', 'descripcion', 'categoria', 'corte_calce', 'tipo', 'marca', 'precio', 'esta_activo'),
             'description': 'Información principal del producto'  # ← Corregido (debe ser 'description')
         }),
         ('Variantes disponibles', {

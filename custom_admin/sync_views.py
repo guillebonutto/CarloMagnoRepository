@@ -21,6 +21,7 @@ from productos.models import (
     Calce,
     Cliente,
     Color,
+    CorteCalce,
     Estilo,
     GrupoCliente,
     Marca,
@@ -425,6 +426,10 @@ def api_sync_pos(request):
                     raise PosValidationError('No se encontró uno de los valores del catálogo indicado.')
                 producto = Producto.objects.filter(codigo=codigo).first()
                 if producto is None:
+                    corte_calce, _ = CorteCalce.objects.get_or_create(
+                        corte=corte.nombre,
+                        calce=calce,
+                    )
                     producto = Producto.objects.create(
                         codigo=codigo,
                         nombre=nombre,
@@ -434,8 +439,17 @@ def api_sync_pos(request):
                         marca=marca,
                         calce=calce,
                         estilo=corte,
+                        corte_calce=corte_calce,
                         tipo=tipo,
                     )
+                elif producto.corte_calce_id is None and (
+                    producto.estilo_id or producto.calce
+                ):
+                    producto.corte_calce, _ = CorteCalce.objects.get_or_create(
+                        corte=producto.estilo.nombre if producto.estilo_id else '',
+                        calce=producto.calce or '',
+                    )
+                    producto.save(update_fields=['corte_calce'])
                 ProductoStock.objects.get_or_create(
                     producto=producto,
                     color=color,

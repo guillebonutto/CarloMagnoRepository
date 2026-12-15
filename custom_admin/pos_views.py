@@ -116,6 +116,16 @@ def _producto_payload(producto):
         'nombre': producto.nombre,
         'categoria': producto.categoria.nombre if producto.categoria_id else '',
         'calce': producto.get_calce_display(),
+        'corte_calce': (
+            str(producto.corte_calce)
+            if producto.corte_calce_id
+            else ' / '.join(
+                value for value in (
+                    producto.estilo.nombre if producto.estilo_id else '',
+                    producto.get_calce_display() if producto.calce else '',
+                ) if value
+            )
+        ),
         'marca': producto.marca.nombre if producto.marca_id else '',
         'precio': _money(producto.precio),
         'costo': _money(producto.costo_actual),
@@ -132,7 +142,7 @@ def api_catalogo(request):
     q = request.GET.get('q', '').strip()
     qs = (
         Producto.objects.filter(esta_activo=True)
-        .select_related('categoria', 'marca')
+        .select_related('categoria', 'marca', 'estilo', 'corte_calce')
         .prefetch_related('stock_items__color', 'stock_items__talle')
     )
     if q:

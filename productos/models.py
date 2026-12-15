@@ -109,6 +109,26 @@ class Calce(models.Model):
         return self.nombre
 
 
+class CorteCalce(models.Model):
+    corte = models.CharField(max_length=100, blank=True, default='', verbose_name='Corte')
+    calce = models.CharField(max_length=100, blank=True, default='', verbose_name='Calce')
+
+    class Meta:
+        verbose_name = 'Corte y calce'
+        verbose_name_plural = 'Cortes y calces'
+        ordering = ['corte', 'calce']
+        constraints = [
+            models.UniqueConstraint(
+                fields=['corte', 'calce'],
+                name='unique_corte_calce_pair',
+            ),
+        ]
+
+    def __str__(self):
+        calce_label = dict(Producto.CALCE_CHOICES).get(self.calce, self.calce)
+        return ' / '.join(value for value in (self.corte, calce_label) if value) or 'Sin corte ni calce'
+
+
 class Marca(models.Model):
     nombre = models.CharField(max_length=100, unique=True, verbose_name='Nombre')
     logo = models.ImageField(
@@ -183,6 +203,14 @@ class Producto(models.Model):
         related_name='productos',
         verbose_name='Corte',
     )
+    corte_calce = models.ForeignKey(
+        CorteCalce,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name='productos',
+        verbose_name='Corte y calce',
+    )
     tipo = models.ForeignKey(
         Tipo,
         on_delete=models.SET_NULL,
@@ -216,6 +244,18 @@ class Producto(models.Model):
 
     def __str__(self):
         return self.nombre
+
+    def sync_corte_calce_fields(self):
+        combo = self.corte_calce
+        self.calce = combo.calce if combo else ''
+        if combo and combo.corte:
+            self.estilo = Estilo.objects.filter(
+                nombre__iexact=combo.corte,
+            ).first()
+            if self.estilo is None:
+                self.estilo = Estilo.objects.create(nombre=combo.corte)
+        else:
+            self.estilo = None
 
     def sync_stock_variants(self, colores, talles):
         if not self.pk:

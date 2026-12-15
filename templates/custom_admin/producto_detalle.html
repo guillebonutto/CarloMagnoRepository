@@ -110,8 +110,17 @@
 	<div class="detail-grid">
 		<div class="detail-card"><span>Categoría / subcategoría</span><strong>{{ producto.categoria|default:"—" }}</strong></div>
 		<div class="detail-card"><span>Marca</span><strong>{{ producto.marca.nombre|default:"—" }}</strong></div>
-		<div class="detail-card"><span>Calce / fit</span><strong>{{ producto.get_calce_display|default:"—" }}</strong></div>
-		<div class="detail-card"><span>Corte</span><strong>{{ producto.estilo.nombre|default:"—" }}</strong></div>
+		<div class="detail-card">
+			<span>Corte y calce</span>
+			<strong>
+				{% if producto.corte_calce %}{{ producto.corte_calce }}
+				{% elif producto.estilo or producto.calce %}
+					{% if producto.estilo %}{{ producto.estilo.nombre }}{% endif %}
+					{% if producto.estilo and producto.calce %} / {% endif %}
+					{{ producto.get_calce_display }}
+				{% else %}—{% endif %}
+			</strong>
+		</div>
 		<div class="detail-card"><span>Tipo de tela</span><strong>{{ producto.tipo.nombre|default:"—" }}</strong></div>
 		<div class="detail-card"><span>Precio</span><strong>${{ producto.precio }}</strong></div>
 		<div class="detail-card">

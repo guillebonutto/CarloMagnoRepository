@@ -79,28 +79,15 @@
 
 			<div class="form-group">
 				<div class="catalog-field-heading">
-					<label for="{{ form.calce.id_for_label }}">Calce / fit *</label>
+					<label for="{{ form.corte_calce.id_for_label }}">Corte y calce</label>
 					<button type="button" class="catalog-quick-add-button" data-catalog-quick-add
-						data-title="Nuevo Calce / fit" data-label="Nombre del calce" data-placeholder="Ej: Bootcut"
-						data-target-select="{{ form.calce.id_for_label }}"
-						data-endpoint="{% url 'api_agregar_calce' %}">+ Calce</button>
+						data-title="Nueva combinación" data-label="Nombre del corte" data-placeholder="Ej: Clásico"
+						data-target-select="{{ form.corte_calce.id_for_label }}"
+						data-endpoint="{% url 'api_agregar_corte_calce' %}" data-combo="true">+ Corte y calce</button>
 				</div>
-				{{ form.calce }} {{ form.calce.errors }}
-				<small>Recto: cae derecho. Semichupín: ajustado sin apretar. Chupín: bien ajustado. Holgado: más amplio. Pinzado: uno o dos pliegues delanteros.</small>
-			</div>
-
-			<div class="form-group">
-				<div class="catalog-field-heading">
-					<label for="{{ form.estilo.id_for_label }}">Corte *</label>
-					<button type="button" class="catalog-quick-add-button" data-catalog-quick-add
-						data-title="Nuevo Corte" data-label="Nombre del corte"
-						data-placeholder="Ej: Clásico, Corte Chino, Slim / Entallado"
-						data-target-select="{{ form.estilo.id_for_label }}"
-						data-endpoint="{% url 'api_agregar_estilo' %}">+ Corte</button>
-				</div>
-				{{ form.estilo }} {{ form.estilo.errors }}
-				<small>Moldería del producto: Clásico, Corte Chino o Slim / Entallado.</small>
-				<a href="{% url 'estilos' %}" class="manage-styles-link">Administrar cortes</a>
+				{{ form.corte_calce }} {{ form.corte_calce.errors }}
+				<small>Seleccioná una combinación existente o agregá una nueva.</small>
+				<a href="{% url 'cortes_calces' %}" class="manage-styles-link">Administrar cortes y calces</a>
 			</div>
 
 			<div class="form-group">
@@ -183,6 +170,10 @@
 			<div class="catalog-quick-modal-body">
 				<label for="catalog-quick-add-name" id="catalog-quick-add-label"></label>
 				<input type="text" id="catalog-quick-add-name" name="nombre" maxlength="100" required>
+				<div id="catalog-quick-add-calce-wrap" hidden>
+					<label for="catalog-quick-add-calce">Calce</label>
+					<input type="text" id="catalog-quick-add-calce" name="calce" maxlength="100">
+				</div>
 				<p class="catalog-quick-modal-error" id="catalog-quick-add-error" role="alert" hidden></p>
 			</div>
 			<div class="catalog-quick-modal-footer">
@@ -199,6 +190,8 @@
 		const modal = document.getElementById('catalog-quick-add-modal');
 		const form = document.getElementById('catalog-quick-add-form');
 		const nameInput = document.getElementById('catalog-quick-add-name');
+		const calceWrap = document.getElementById('catalog-quick-add-calce-wrap');
+		const calceInput = document.getElementById('catalog-quick-add-calce');
 		const title = document.getElementById('catalog-quick-add-title');
 		const label = document.getElementById('catalog-quick-add-label');
 		const error = document.getElementById('catalog-quick-add-error');
@@ -209,6 +202,7 @@
 		let serverDuplicate = false;
 		let serverDuplicateValue = '';
 		let serverErrorMessage = '';
+		let isCombo = false;
 
 		function closeModal() {
 			modal.hidden = true;
@@ -218,6 +212,8 @@
 			serverDuplicate = false;
 			serverDuplicateValue = '';
 			serverErrorMessage = '';
+			isCombo = false;
+			calceWrap.hidden = true;
 			if (activeTrigger) activeTrigger.focus();
 			activeTrigger = null;
 			targetSelect = null;
@@ -227,9 +223,12 @@
 			trigger.addEventListener('click', function () {
 				activeTrigger = trigger;
 				targetSelect = document.getElementById(trigger.dataset.targetSelect);
+				isCombo = trigger.dataset.combo === 'true';
 				title.textContent = trigger.dataset.title;
 				label.textContent = trigger.dataset.label;
 				nameInput.placeholder = trigger.dataset.placeholder;
+				nameInput.name = isCombo ? 'corte' : 'nombre';
+				calceWrap.hidden = !isCombo;
 				form.dataset.endpoint = trigger.dataset.endpoint;
 				error.hidden = true;
 				error.textContent = '';
@@ -237,6 +236,7 @@
 				serverDuplicateValue = '';
 				serverErrorMessage = '';
 				nameInput.value = '';
+				calceInput.value = '';
 				modal.hidden = false;
 				nameInput.focus();
 				validateName();
@@ -252,15 +252,15 @@
 			return leading + characters.join('');
 		}
 
-		function capitalizeNameInput() {
-			const start = nameInput.selectionStart;
-			const end = nameInput.selectionEnd;
-			const previousValue = nameInput.value;
+		function capitalizeInput(input) {
+			const start = input.selectionStart;
+			const end = input.selectionEnd;
+			const previousValue = input.value;
 			const nextValue = capitalizeFirstCharacter(previousValue);
 			if (nextValue !== previousValue) {
-				nameInput.value = nextValue;
+				input.value = nextValue;
 				const offset = nextValue.length - previousValue.length;
-				nameInput.setSelectionRange(
+				input.setSelectionRange(
 					Math.max(0, Math.min(nextValue.length, start + offset)),
 					Math.max(0, Math.min(nextValue.length, end + offset))
 				);
@@ -275,9 +275,10 @@
 		}
 
 		function validateName() {
-			capitalizeNameInput();
+			capitalizeInput(nameInput);
+			if (isCombo) capitalizeInput(calceInput);
 			const candidate = normalizedCatalogName(nameInput.value);
-			const duplicate = Boolean(candidate && targetSelect && Array.from(targetSelect.options).some(
+			const duplicate = !isCombo && Boolean(candidate && targetSelect && Array.from(targetSelect.options).some(
 				function (option) {
 					return option.value && (
 						normalizedCatalogName(option.value) === candidate
@@ -297,14 +298,13 @@
 			return !duplicate && !serverDuplicate;
 		}
 
-		nameInput.addEventListener('input', function () {
-			const normalizedValue = normalizedCatalogName(nameInput.value);
-			if (normalizedValue !== serverDuplicateValue) {
+		[nameInput, calceInput].forEach(function (input) {
+			input.addEventListener('input', function () {
 				serverDuplicate = false;
 				serverDuplicateValue = '';
 				serverErrorMessage = '';
-			}
-			validateName();
+				validateName();
+			});
 		});
 
 		modal.querySelectorAll('[data-catalog-modal-close]').forEach(function (button) {

@@ -87,10 +87,9 @@
 			<div class="terminal-card" id="detected-product-card">
 				<div class="detected-product-header">
 					<div class="detected-product-header-info">
-						<span class="detected-eyebrow">ARTÍCULO DETECTADO</span>
-						<label id="det-name" class="detected-product-name is-empty"
-							for="{{ form.codigo.id_for_label }}">(Ningún producto seleccionado — escaneá o ingresá un
-							código)</label>
+						<label class="detected-eyebrow" for="det-name">NOMBRE DEL ARTÍCULO</label>
+						<input type="text" id="det-name" name="nombre" class="detected-product-name is-empty"
+							maxlength="200" placeholder="Escaneá o ingresá un código primero" disabled>
 						<div class="detected-product-sku-row">
 							<span class="detected-product-sku" id="det-sku">SKU / Código: -</span>
 						</div>
@@ -113,7 +112,7 @@
 					</div>
 				</div>
 
-				<!-- Color + Corte Row -->
+				<!-- Color + Corte y calce -->
 				<div class="attributes-two-col">
 					<div>
 						<div class="section-label-with-action">
@@ -126,22 +125,12 @@
 					</div>
 					<div>
 						<div class="section-label-with-action">
-							<span class="field-micro-label">Corte</span>
-							<button type="button" class="link-quick-add" id="btn-quick-add-estilo">+ Corte</button>
+							<label class="field-micro-label" for="{{ form.corte_calce.id_for_label }}">Corte y calce</label>
+							<button type="button" class="link-quick-add" id="btn-quick-add-corte-calce">+ Agregar combinación</button>
 						</div>
 						<div class="content-select" data-searchable="true">
-							{{ form.estilo }}
+							{{ form.corte_calce }}
 						</div>
-					</div>
-				</div>
-
-				<div class="attribute-full-col">
-					<div class="section-label-with-action">
-						<label class="field-micro-label" for="{{ form.calce.id_for_label }}">Calce / fit</label>
-						<button type="button" class="link-quick-add" id="btn-quick-add-calce">+ Calce</button>
-					</div>
-					<div class="content-select" data-searchable="true">
-						{{ form.calce }}
 					</div>
 				</div>
 
@@ -180,6 +169,20 @@
 				</div>
 			</div>
 
+			<!-- Cantidades actuales por talle para el color seleccionado -->
+			<div class="terminal-card" id="stock-matrix-card">
+				<div class="terminal-card-title-row">
+					<h3 class="terminal-card-title">STOCK POR TALLE Y COLOR</h3>
+					<button type="button" class="btn-save-stock-matrix" id="btn-save-stock-matrix" disabled>
+						Guardar cantidades
+					</button>
+				</div>
+				<p class="stock-matrix-help">Editá las existencias del color seleccionado, talle por talle.</p>
+				<div class="stock-matrix-grid" id="stock-matrix-grid" aria-live="polite">
+					<span class="stock-matrix-empty">Escaneá un artículo para ver sus cantidades.</span>
+				</div>
+			</div>
+
 			<!-- Card 3: Cantidad a Sumar -->
 			<div class="terminal-card">
 				<div class="terminal-card-title-row">
@@ -207,9 +210,10 @@
 			<!-- Card 4: Últimas Lecturas Ingresadas -->
 			<div class="terminal-card" id="recent-scans-card" style="display: none;">
 				<div class="recent-scans-header">
-					<h3 class="recent-scans-title"><span class="dot-recent"></span> ÚLTIMAS LECTURAS INGRESADAS</h3>
-					<span class="recent-scans-link" id="recent-scans-count-link">Ver lote completo (<span
-							id="recent-scans-count">0</span>)</span>
+					<h3 class="recent-scans-title"><span class="dot-recent"></span> HISTORIAL DE INGRESOS</h3>
+					<button type="button" class="recent-scans-link" id="recent-scans-count-link">
+						Ver lote completo (<span id="recent-scans-count">0</span>)
+					</button>
 				</div>
 				<div class="recent-scans-list" id="recent-scans-list">
 					<!-- Generado dinámicamente -->
@@ -224,8 +228,8 @@
 					+ INGRESAR AL STOCK <span class="submit-badge-count" id="submit-qty-badge">+1</span>
 				</button>
 				<button type="button" class="btn-modify-selection" id="btn-modify-stock"
-					title="Modificar marca, color o talle del artículo detectado" disabled>
-					✏️ Modificar
+					title="Guardar el nombre y los atributos del artículo; no suma stock" disabled>
+					✏️ Guardar cambios
 				</button>
 				<button type="button" class="btn-clear-trash" id="btn-clear-trash" title="Limpiar selección">
 					🗑
@@ -235,23 +239,26 @@
 	</form>
 </div>
 
-<!-- Modal Rápido para Crear Calce -->
-<div class="quick-modal" id="modal-quick-calce" style="display: none;">
+<!-- Modal Rápido para Crear Corte y Calce -->
+<div class="quick-modal" id="modal-quick-corte-calce" style="display: none;">
 	<div class="quick-modal-dialog" role="dialog" aria-modal="true">
 		<div class="quick-modal-header">
-			<h4>Nuevo Calce / fit</h4>
-			<button type="button" class="quick-modal-close" data-close-modal="modal-quick-calce">&times;</button>
+			<h4>Nueva combinación de corte y calce</h4>
+			<button type="button" class="quick-modal-close" data-close-modal="modal-quick-corte-calce">&times;</button>
 		</div>
-		<form id="form-quick-calce">
+		<form id="form-quick-corte-calce">
 			<div class="quick-modal-body">
 				<div class="quick-modal-field">
-					<label for="quick-calce-nombre">Nombre del calce *</label>
-					<input type="text" id="quick-calce-nombre" name="nombre" placeholder="Ej: Bootcut" maxlength="100" required>
-					<small class="quick-duplicate-warning" data-duplicate-warning-for="quick-calce-nombre" role="status" hidden></small>
+					<label for="quick-corte-nombre">Corte</label>
+					<input type="text" id="quick-corte-nombre" name="corte" placeholder="Ej: Clásico" maxlength="100">
+				</div>
+				<div class="quick-modal-field">
+					<label for="quick-calce-nombre">Calce</label>
+					<input type="text" id="quick-calce-nombre" name="calce" placeholder="Ej: Recto" maxlength="100">
 				</div>
 			</div>
 			<div class="quick-modal-footer">
-				<button type="button" class="btn btn-secondary" data-close-modal="modal-quick-calce">Cancelar</button>
+				<button type="button" class="btn btn-secondary" data-close-modal="modal-quick-corte-calce">Cancelar</button>
 				<button type="submit" class="btn btn-primary">Crear y Seleccionar</button>
 			</div>
 		</form>
@@ -431,14 +438,16 @@
 	const csrfToken = document.querySelector('[name=csrfmiddlewaretoken]').value;
 	const colorSelect = document.getElementById('{{ form.color.id_for_label }}');
 	const talleSelect = document.getElementById('{{ form.talle.id_for_label }}');
-	const calceSelect = document.getElementById('{{ form.calce.id_for_label }}');
-	const estiloSelect = document.getElementById('{{ form.estilo.id_for_label }}');
+	const corteCalceSelect = document.getElementById('{{ form.corte_calce.id_for_label }}');
 	const tipoSelect = document.getElementById('{{ form.tipo.id_for_label }}');
 	const marcaSelect = document.getElementById('{{ form.marca.id_for_label }}');
 	const selectedStockIdInput = document.getElementById('selected-stock-id');
 	const btnModifyStock = document.getElementById('btn-modify-stock');
 	const modifyStockEndpoint = '{% url "api_modificar_stock" %}';
+	const updateStockMatrixEndpoint = '{% url "api_actualizar_stock_recepcion" %}';
 	const autoSumToggle = document.getElementById('auto-sum-toggle');
+	const stockMatrixGrid = document.getElementById('stock-matrix-grid');
+	const btnSaveStockMatrix = document.getElementById('btn-save-stock-matrix');
 
 	// Detected Card Elements
 	const detectedProductCard = document.getElementById('detected-product-card');
@@ -456,7 +465,9 @@
 	const recentScansCard = document.getElementById('recent-scans-card');
 	const recentScansList = document.getElementById('recent-scans-list');
 	const recentScansCount = document.getElementById('recent-scans-count');
+	const recentScansCountLink = document.getElementById('recent-scans-count-link');
 	let recentScans = [];
+	let recentScansExpanded = false;
 
 	// Local State
 	let currentScannedData = null; // { producto: {...}, stocks: [...] }
@@ -518,16 +529,57 @@
 
 	function applyScannedData(data) {
 		currentScannedData = data;
+		if (detName && data.producto) {
+			detName.value = data.producto.nombre || '';
+			detName.disabled = false;
+			detName.classList.remove('is-empty');
+		}
 		if (marcaSelect && data.producto && 'marca_id' in data.producto) {
 			marcaSelect.value = data.producto.marca_id || '';
 		}
-		if (calceSelect && data.producto && 'calce' in data.producto) {
-			calceSelect.value = data.producto.calce || '';
+		if (corteCalceSelect && data.producto && 'corte_calce_id' in data.producto) {
+			corteCalceSelect.value = data.producto.corte_calce_id || '';
 		}
 		autoSelectVariantWithStock();
 		syncSelectedStockId();
 		renderTalleChips();
+		renderStockMatrix();
 		updateStockDisplay();
+	}
+
+	function renderStockMatrix() {
+		if (!stockMatrixGrid || !btnSaveStockMatrix) return;
+		stockMatrixGrid.innerHTML = '';
+		const selectedColorId = parseInt(colorSelect.value, 10);
+		const talles = Array.from(talleSelect.options).filter(option => option.value);
+		if (!currentScannedData || !Number.isInteger(selectedColorId) || !talles.length) {
+			stockMatrixGrid.innerHTML = '<span class="stock-matrix-empty">Escaneá un artículo para ver sus cantidades.</span>';
+			btnSaveStockMatrix.disabled = true;
+			return;
+		}
+
+		talles.forEach(option => {
+			const talleId = parseInt(option.value, 10);
+			const variant = (currentScannedData.stocks || []).find(stock =>
+				stock.color_id === selectedColorId && stock.talle_id === talleId
+			);
+			const label = option.textContent.trim();
+			const field = document.createElement('label');
+			field.className = 'stock-matrix-field';
+			const sizeLabel = document.createElement('span');
+			sizeLabel.textContent = label;
+			const quantityInput = document.createElement('input');
+			quantityInput.type = 'number';
+			quantityInput.min = '0';
+			quantityInput.step = '1';
+			quantityInput.inputMode = 'numeric';
+			quantityInput.dataset.talleId = talleId;
+			quantityInput.value = variant ? parseInt(variant.stock, 10) || 0 : 0;
+			quantityInput.setAttribute('aria-label', `Cantidad talle ${label}`);
+			field.append(sizeLabel, quantityInput);
+			stockMatrixGrid.appendChild(field);
+		});
+		btnSaveStockMatrix.disabled = false;
 	}
 
 	// Render Talle Chips from Select
@@ -584,9 +636,9 @@
 						}
 					}
 
-					// 2. Estilo y Tipo asociados
-					if (estiloSelect && currentScannedData.producto.estilo_id) {
-						estiloSelect.value = currentScannedData.producto.estilo_id;
+					// 2. Corte y calce, y tipo asociados
+					if (corteCalceSelect && currentScannedData.producto.corte_calce_id) {
+						corteCalceSelect.value = currentScannedData.producto.corte_calce_id;
 					}
 					if (tipoSelect && currentScannedData.producto.tipo_id) {
 						tipoSelect.value = currentScannedData.producto.tipo_id;
@@ -666,17 +718,18 @@
 		if (btnModifyStock) btnModifyStock.disabled = !currentScannedData;
 
 		if (!currentScannedData) {
-			detName.textContent = '(Ningún producto seleccionado — escaneá o ingresá un código)';
+			detName.value = '';
+			detName.disabled = true;
 			detName.classList.add('is-empty');
 			detSku.textContent = 'SKU / Código: -';
 			if (scannedProductPrice) scannedProductPrice.value = '0.00';
 			detStockBadge.textContent = 'Stock: 0 u.';
 			stockResultNum.textContent = qtyToAdd;
+			renderStockMatrix();
 			return;
 		}
 
 		detName.classList.remove('is-empty');
-		detName.textContent = currentScannedData.producto.nombre;
 		detSku.textContent = `SKU: ${currentScannedData.producto.codigo}`;
 
 		const numPrecio = parseFloat(currentScannedData.producto.precio) || 0;
@@ -684,9 +737,9 @@
 			scannedProductPrice.value = numPrecio.toLocaleString('es-AR', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 		}
 
-		// Sincronizar estilo y tipo si vienen del producto
-		if (estiloSelect && currentScannedData.producto.estilo_id && !estiloSelect.value) {
-			estiloSelect.value = currentScannedData.producto.estilo_id;
+		// Sincronizar corte y calce, y tipo si vienen del producto
+		if (corteCalceSelect && currentScannedData.producto.corte_calce_id && !corteCalceSelect.value) {
+			corteCalceSelect.value = currentScannedData.producto.corte_calce_id;
 		}
 		if (tipoSelect && currentScannedData.producto.tipo_id && !tipoSelect.value) {
 			tipoSelect.value = currentScannedData.producto.tipo_id;
@@ -706,7 +759,10 @@
 		stockResultNum.textContent = currentStock + qtyToAdd;
 	}
 
-	colorSelect.addEventListener('change', updateStockDisplay);
+	colorSelect.addEventListener('change', () => {
+		updateStockDisplay();
+		renderStockMatrix();
+	});
 	talleSelect.addEventListener('change', () => {
 		updateTalleChipsActive();
 		updateStockDisplay();
@@ -767,29 +823,50 @@
 		recentScansCount.textContent = recentScans.length;
 		recentScansList.innerHTML = '';
 
-		recentScans.slice(0, 5).forEach((item, index) => {
+		const scansToShow = recentScansExpanded ? recentScans : recentScans.slice(0, 5);
+		recentScansCountLink.innerHTML = recentScansExpanded
+			? `Mostrar últimos 5 (${recentScans.length})`
+			: `Ver lote completo (${recentScans.length})`;
+		scansToShow.forEach((item, index) => {
 			const row = document.createElement('div');
 			row.className = 'recent-scan-item';
-			row.innerHTML = `
-				<div class="recent-scan-info">
-					<div class="recent-scan-name">${item.nombre} (Talle ${item.talle_abbr})</div>
-					<div class="recent-scan-details">${item.color_nombre} • ${item.estilo_nombre || 'Sin corte'} • hace ${item.timeAgo}</div>
-				</div>
-				<div class="recent-scan-actions">
-					<span class="badge-scan-added">+${item.cantidad} u.</span>
-					<button type="button" class="btn-undo-scan" data-index="${index}" title="Deshacer este ingreso">↩</button>
-				</div>
-			`;
+			const info = document.createElement('div');
+			info.className = 'recent-scan-info';
+			const name = document.createElement('div');
+			name.className = 'recent-scan-name';
+			name.textContent = `${item.nombre} (Talle ${item.talle_abbr})`;
+			const details = document.createElement('div');
+			details.className = 'recent-scan-details';
+			details.textContent = `${item.color_nombre} • ${item.corte_calce_nombre || 'Sin corte ni calce'} • hace ${item.timeAgo}`;
+			info.append(name, details);
 
-			row.querySelector('.btn-undo-scan').addEventListener('click', () => {
-				undoScan(item, index);
+			const actions = document.createElement('div');
+			actions.className = 'recent-scan-actions';
+			const quantity = document.createElement('span');
+			quantity.className = 'badge-scan-added';
+			quantity.textContent = `+${item.cantidad} u.`;
+			const deleteButton = document.createElement('button');
+			deleteButton.type = 'button';
+			deleteButton.className = 'btn-undo-scan';
+			deleteButton.title = 'Eliminar este ingreso';
+			deleteButton.setAttribute('aria-label', `Eliminar ingreso de ${item.nombre}`);
+			deleteButton.textContent = '🗑';
+			actions.append(quantity, deleteButton);
+			row.append(info, actions);
+
+			deleteButton.addEventListener('click', (event) => {
+				undoScan(item, index, event.currentTarget);
 			});
 
 			recentScansList.appendChild(row);
 		});
 	}
 
-	async function undoScan(item, index) {
+	async function undoScan(item, index, button) {
+		if (!window.confirm(`¿Eliminar el ingreso de ${item.cantidad} unidad(es) de "${item.nombre}"?`)) {
+			return;
+		}
+		button.disabled = true;
 		const formData = new FormData();
 		formData.append('producto_id', item.producto_id);
 		formData.append('color_id', item.color_id);
@@ -812,17 +889,25 @@
 					currentScannedData.stocks = data.stocks;
 					syncSelectedStockId();
 					renderTalleChips();
+					renderStockMatrix();
 					updateStockDisplay();
 				}
 				showFeedback(`Se revirtió el ingreso de ${item.cantidad} u. de "${item.nombre}".`, true);
 			} else {
+				button.disabled = false;
 				showFeedback(data.error || 'Error al deshacer el ingreso.', false);
 			}
 		} catch (err) {
 			console.error(err);
+			button.disabled = false;
 			showFeedback('Error de conexión al deshacer.', false);
 		}
 	}
+
+	recentScansCountLink.addEventListener('click', () => {
+		recentScansExpanded = !recentScansExpanded;
+		renderRecentScans();
+	});
 
 	// Búsqueda en vivo al escribir o escanear
 	async function checkCodeLookup(code, isManualTyping = false) {
@@ -850,7 +935,8 @@
 				if (!isManualTyping) {
 					promptCreateMissingProduct(code);
 				} else {
-					detName.textContent = `(No encontrado: ${code})`;
+					detName.value = '';
+					detName.disabled = true;
 					detName.classList.add('is-empty');
 					scannedProductPrice.value = '0.00';
 					detSku.textContent = `Código: ${code}`;
@@ -928,7 +1014,7 @@
 					// Agregar a últimas lecturas antes de refrescar la selección
 					const talleText = talleSelect.options[talleSelect.selectedIndex] ? talleSelect.options[talleSelect.selectedIndex].text : '';
 					const colorText = colorSelect.options[colorSelect.selectedIndex] ? colorSelect.options[colorSelect.selectedIndex].text : '';
-					const estiloText = estiloSelect.options[estiloSelect.selectedIndex] ? estiloSelect.options[estiloSelect.selectedIndex].text : '';
+					const corteCalceText = corteCalceSelect.options[corteCalceSelect.selectedIndex] ? corteCalceSelect.options[corteCalceSelect.selectedIndex].text : '';
 
 					recentScans.unshift({
 						producto_id: currentScannedData.producto.id,
@@ -937,7 +1023,7 @@
 						nombre: currentScannedData.producto.nombre,
 						talle_abbr: talleText,
 						color_nombre: colorText,
-						estilo_nombre: estiloText,
+						corte_calce_nombre: corteCalceText,
 						cantidad: parseInt(stockReceiveQty.value, 10) || 1,
 						timeAgo: '1 min'
 					});
@@ -991,6 +1077,54 @@
 			showFeedback('Error de conexión al modificar el artículo.', false);
 		}
 	}
+
+	async function saveStockMatrix() {
+		if (!currentScannedData || !currentScannedData.producto) return;
+		const stockBySize = {};
+		for (const input of stockMatrixGrid.querySelectorAll('input[data-talle-id]')) {
+			const quantity = input.valueAsNumber;
+			if (!Number.isInteger(quantity) || quantity < 0) {
+				showFeedback('Cada talle debe tener una cantidad entera igual o mayor a cero.', false);
+				input.focus();
+				return;
+			}
+			stockBySize[input.dataset.talleId] = quantity;
+		}
+		if (Object.keys(stockBySize).length === 0) {
+			showFeedback('No hay talles disponibles para actualizar.', false);
+			return;
+		}
+
+		const formData = new FormData();
+		formData.append('codigo', currentScannedData.producto.codigo);
+		formData.append('color_id', colorSelect.value);
+		formData.append('stock_por_talle', JSON.stringify(stockBySize));
+		btnSaveStockMatrix.disabled = true;
+		try {
+			const response = await fetch(updateStockMatrixEndpoint, {
+				method: 'POST',
+				headers: { 'X-CSRFToken': csrfToken },
+				body: formData
+			});
+			const result = await response.json();
+			if (!response.ok || !result.success) {
+				showFeedback(result.error || 'No se pudieron guardar las cantidades.', false);
+				return;
+			}
+			currentScannedData.stocks = result.stocks;
+			renderTalleChips();
+			renderStockMatrix();
+			updateStockDisplay();
+			showFeedback(result.mensaje, true);
+		} catch (err) {
+			console.error(err);
+			showFeedback('Error de conexión al actualizar las cantidades.', false);
+		} finally {
+			btnSaveStockMatrix.disabled = !currentScannedData;
+		}
+	}
+
+	btnSaveStockMatrix.addEventListener('click', saveStockMatrix);
 
 	if (btnModifyStock) {
 		btnModifyStock.addEventListener('click', modifySelectedStock);
@@ -1244,10 +1378,67 @@
 
 	setupModal('btn-quick-add-color', 'modal-quick-color', 'form-quick-color', '{% url "api_agregar_color" %}', colorSelect, 'quick-color-nombre');
 	setupModal('btn-quick-add-talle', 'modal-quick-talle', 'form-quick-talle', '{% url "api_agregar_talle" %}', talleSelect, 'quick-talle-abbr', true);
-	setupModal('btn-quick-add-estilo', 'modal-quick-estilo', 'form-quick-estilo', '{% url "api_agregar_estilo" %}', estiloSelect, 'quick-estilo-nombre');
 	setupModal('btn-quick-add-tipo', 'modal-quick-tipo', 'form-quick-tipo', '{% url "api_agregar_tipo" %}', tipoSelect, 'quick-tipo-nombre');
-	setupModal('btn-quick-add-calce', 'modal-quick-calce', 'form-quick-calce', '{% url "api_agregar_calce" %}', calceSelect, 'quick-calce-nombre');
 	setupModal('btn-quick-add-marca', 'modal-quick-marca', 'form-quick-marca', '{% url "api_agregar_marca_recepcion" %}', marcaSelect, 'quick-marca-nombre');
+
+	const corteCalceTrigger = document.getElementById('btn-quick-add-corte-calce');
+	const corteCalceModal = document.getElementById('modal-quick-corte-calce');
+	const corteCalceForm = document.getElementById('form-quick-corte-calce');
+	const corteCalceNameInput = document.getElementById('quick-corte-nombre');
+	const calceNameInput = document.getElementById('quick-calce-nombre');
+
+	function closeCorteCalceModal() {
+		corteCalceModal.style.display = 'none';
+		corteCalceForm.reset();
+		corteCalceTrigger.focus();
+	}
+
+	corteCalceTrigger.addEventListener('click', () => {
+		corteCalceModal.style.display = 'flex';
+		corteCalceNameInput.focus();
+	});
+	corteCalceModal.querySelectorAll('[data-close-modal]').forEach(button => {
+		button.addEventListener('click', closeCorteCalceModal);
+	});
+	corteCalceModal.addEventListener('click', event => {
+		if (event.target === corteCalceModal) closeCorteCalceModal();
+	});
+	[corteCalceNameInput, calceNameInput].forEach(input => {
+		input.addEventListener('input', () => capitalizeCatalogInput(input));
+	});
+	corteCalceForm.addEventListener('submit', async event => {
+		event.preventDefault();
+		const submitButton = corteCalceForm.querySelector('[type="submit"]');
+		submitButton.disabled = true;
+		try {
+			const response = await fetch('{% url "api_agregar_corte_calce" %}', {
+				method: 'POST',
+				headers: { 'X-CSRFToken': csrfToken },
+				body: new FormData(corteCalceForm)
+			});
+			const result = await response.json();
+			if (!response.ok || !result.success) {
+				alert(result.error || 'No se pudo agregar la combinación.');
+				return;
+			}
+			let option = Array.from(corteCalceSelect.options).find(
+				item => item.value === String(result.id)
+			);
+			if (!option) {
+				option = new Option(result.nombre, String(result.id), true, true);
+				corteCalceSelect.add(option);
+			}
+			corteCalceSelect.value = String(result.id);
+			corteCalceSelect.dispatchEvent(new Event('change', { bubbles: true }));
+			closeCorteCalceModal();
+			updateStockDisplay();
+		} catch (error) {
+			console.error(error);
+			alert('Error de conexión al agregar la combinación.');
+		} finally {
+			submitButton.disabled = false;
+		}
+	});
 
 	// Registrar Producto Inexistente
 	const modalQuickProd = document.getElementById('modal-quick-producto');

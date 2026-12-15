@@ -10,8 +10,8 @@ from django.core.paginator import Paginator
 from django.views.decorators.http import require_POST
 from django.forms import ModelForm
 from django import forms
-from productos.models import Producto, Categoria, Color, Estilo, Tipo, Calce, Marca, Talle, Cliente, Direccion, ProductoStock, Pedido, PedidoItem, Cupon, Carrito, CarritoItem, MetaMensual, RegistroVisita, Venta
-from productos.forms import ProductoForm, IngresoStockPorLectorForm
+from productos.models import Producto, Categoria, Color, CorteCalce, Estilo, Tipo, Calce, Marca, Talle, Cliente, Direccion, ProductoStock, Pedido, PedidoItem, Cupon, Carrito, CarritoItem, MetaMensual, RegistroVisita, Venta
+from productos.forms import CorteCalceForm, ProductoForm, IngresoStockPorLectorForm
 from django.db import connection, router, transaction
 from django.db.models import F, Q, Sum, Count, Avg, Value
 from django.db.models.functions import Coalesce, ExtractMonth
@@ -282,7 +282,7 @@ def productos(request):
     
     # Queryset base con stock total por producto (unificado con el producto)
     productos_qs = Producto.objects.select_related(
-        'categoria__parent', 'marca', 'estilo', 'tipo'
+        'categoria__parent', 'marca', 'estilo', 'corte_calce', 'tipo'
     ).annotate(
         stock_total=Coalesce(Sum('stock_items__stock'), Value(0))
     ).all()
@@ -562,7 +562,7 @@ def detalle_producto(request, pk):
 
     producto = get_object_or_404(
         Producto.objects.select_related(
-            'categoria__parent', 'marca', 'estilo', 'tipo'
+            'categoria__parent', 'marca', 'estilo', 'corte_calce', 'tipo'
         ),
         pk=pk
     )
@@ -991,71 +991,78 @@ def eliminar_talle(request, pk):
 
 
 @login_required(login_url='login')
-def estilos(request):
+def cortes_calces(request):
     if not request.user.is_staff:
         return redirect('home')
 
-    style_options = Estilo.objects.annotate(productos_count=Count('productos'))
-    return render(request, 'custom_admin/estilos.html', {
-        'estilos': style_options,
+    if request.method == 'POST':
+        action = request.POST.get('action')
+        if action == 'delete':
+            combinacion = get_object_or_404(
+                CorteCalce,
+                pk=request.POST.get('combinacion_id'),
+            )
+            if combinacion.productos.exists():
+                messages.error(
+                    request,
+                    'No se puede eliminar una combinación asignada a productos.',
+                )
+            else:
+                combinacion.delete()
+                messages.success(request, 'Combinación eliminada correctamente.')
+            return redirect('cortes_calces')
+
+        if action == 'edit':
+            combinacion = get_object_or_404(
+                CorteCalce,
+                pk=request.POST.get('combinacion_id'),
+            )
+            form = CorteCalceForm(request.POST, instance=combinacion)
+        else:
+            form = CorteCalceForm(request.POST)
+
+        if form.is_valid():
+            with transaction.atomic():
+                combinacion = form.save()
+                productos = Producto.objects.filter(corte_calce=combinacion)
+                for producto in productos:
+                    producto.sync_corte_calce_fields()
+                    producto.save(
+                        update_fields=['calce', 'estilo', 'updated_at'],
+                    )
+            messages.success(request, 'Combinación guardada correctamente.')
+            return redirect('cortes_calces')
+
+        messages.error(
+            request,
+            '; '.join(
+                error
+                for errors in form.errors.values()
+                for error in errors
+            ) or 'No se pudo guardar la combinación.',
+        )
+        return redirect('cortes_calces')
+
+    return render(request, 'custom_admin/cortes_calces.html', {
+        'form': CorteCalceForm(),
+        'combinaciones': CorteCalce.objects.annotate(
+            productos_count=Count('productos'),
+        ),
     })
+
+
+@login_required(login_url='login')
+def estilos(request):
+    if not request.user.is_staff:
+        return redirect('home')
+    return redirect('cortes_calces')
 
 
 @login_required(login_url='login')
 def calces(request):
     if not request.user.is_staff:
         return redirect('home')
-
-    if request.method == 'POST':
-        nombre = _capitalize_catalog_name(request.POST.get('nombre', ''))
-        if not nombre:
-            messages.error(request, 'El nombre del calce es obligatorio.')
-        elif len(nombre) > 100:
-            messages.error(request, 'El nombre del calce no puede superar los 100 caracteres.')
-        else:
-            standard_calces = {
-                _normalize_catalog_name(value)
-                for value, _ in Producto.CALCE_CHOICES
-            } | {
-                _normalize_catalog_name(label.split(' (', 1)[0])
-                for _, label in Producto.CALCE_CHOICES
-            }
-            if (
-                _normalize_catalog_name(nombre) in standard_calces
-                or _catalog_name_exists(Calce, nombre)
-            ):
-                messages.error(request, 'Ya existe un calce con ese nombre.')
-            else:
-                Calce.objects.create(nombre=nombre)
-                messages.success(request, f'Calce "{nombre}" agregado correctamente.')
-                return redirect('calces')
-
-    product_counts = dict(
-        Producto.objects.exclude(calce='')
-        .values('calce')
-        .annotate(total=Count('pk'))
-        .values_list('calce', 'total')
-    )
-    calce_rows = [
-        {
-            'nombre': label,
-            'count': product_counts.get(value, 0),
-            'standard': True,
-        }
-        for value, label in Producto.CALCE_CHOICES
-    ]
-    calce_rows.extend(
-        {
-            'nombre': calce.nombre,
-            'count': product_counts.get(calce.nombre, 0),
-            'standard': False,
-        }
-        for calce in Calce.objects.order_by('nombre')
-    )
-    return render(request, 'custom_admin/calces.html', {
-        'calces': calce_rows,
-        'nombre_value': request.POST.get('nombre', '') if request.method == 'POST' else '',
-    })
+    return redirect('cortes_calces')
 
 
 @login_required(login_url='login')
@@ -1068,7 +1075,7 @@ def agregar_estilo(request):
         if form.is_valid():
             form.save()
             messages.success(request, 'Corte creado exitosamente')
-            return redirect('estilos')
+            return redirect('cortes_calces')
     else:
         form = EstiloForm()
 
@@ -1089,7 +1096,7 @@ def editar_estilo(request, pk):
         if form.is_valid():
             form.save()
             messages.success(request, 'Corte actualizado exitosamente')
-            return redirect('estilos')
+            return redirect('cortes_calces')
     else:
         form = EstiloForm(instance=estilo)
 
@@ -1108,7 +1115,7 @@ def eliminar_estilo(request, pk):
     if request.method == 'POST':
         estilo.delete()
         messages.success(request, 'Corte eliminado exitosamente')
-        return redirect('estilos')
+        return redirect('cortes_calces')
 
     return render(request, 'custom_admin/confirm_eliminar.html', {
         'object': estilo,
@@ -1415,6 +1422,8 @@ def _producto_recepcion_data(producto):
         'marca_id': producto.marca_id,
         'calce': producto.calce,
         'estilo_id': producto.estilo_id,
+        'corte_calce_id': producto.corte_calce_id,
+        'corte_calce_label': str(producto.corte_calce) if producto.corte_calce_id else '',
         'tipo_id': producto.tipo_id,
     }
 
@@ -1455,6 +1464,7 @@ def recibir_stock(request):
             marca = form.cleaned_data.get('marca')
             calce = form.cleaned_data.get('calce')
             estilo = form.cleaned_data.get('estilo')
+            corte_calce = form.cleaned_data.get('corte_calce')
             tipo = form.cleaned_data.get('tipo')
             cantidad = form.cleaned_data.get('cantidad') or 1
             request.session['recepcion_stock_color'] = color.pk
@@ -1479,21 +1489,51 @@ def recibir_stock(request):
                     'No se modificó el stock.',
                 )
             else:
+                nombre = request.POST.get('nombre')
+                if nombre is not None:
+                    nombre = nombre.strip()
+                    if not nombre or len(nombre) > 200:
+                        error = 'El nombre del artículo es obligatorio y no puede superar los 200 caracteres.'
+                        if request.headers.get('x-requested-with') == 'XMLHttpRequest':
+                            return JsonResponse({'success': False, 'error': error}, status=400)
+                        messages.error(request, error)
+                        return redirect('recibir_stock')
+
                 # Si se enviaron marca, corte o tipo, actualizar el producto
                 campos_a_actualizar = []
+                if nombre is not None and producto.nombre != nombre:
+                    producto.nombre = nombre
+                    campos_a_actualizar.append('nombre')
                 if 'marca' in request.POST and producto.marca != marca:
                     producto.marca = marca
                     campos_a_actualizar.append('marca')
-                if calce and producto.calce != calce:
-                    producto.calce = calce
-                    campos_a_actualizar.append('calce')
-                if estilo is not None and producto.estilo != estilo:
-                    producto.estilo = estilo
-                    campos_a_actualizar.append('estilo')
+                if 'corte_calce' in request.POST:
+                    if producto.corte_calce_id != getattr(corte_calce, 'pk', None):
+                        producto.corte_calce = corte_calce
+                        producto.sync_corte_calce_fields()
+                        campos_a_actualizar.extend(
+                            ['corte_calce', 'calce', 'estilo'],
+                        )
+                elif 'calce' in request.POST or 'estilo' in request.POST:
+                    legacy_calce = calce if 'calce' in request.POST else producto.calce
+                    legacy_estilo = estilo if 'estilo' in request.POST else producto.estilo
+                    if (
+                        producto.calce != legacy_calce
+                        or producto.estilo_id != getattr(legacy_estilo, 'pk', None)
+                    ):
+                        producto.corte_calce, _ = CorteCalce.objects.get_or_create(
+                            corte=legacy_estilo.nombre if legacy_estilo else '',
+                            calce=legacy_calce or '',
+                        )
+                        producto.sync_corte_calce_fields()
+                        campos_a_actualizar.extend(
+                            ['corte_calce', 'calce', 'estilo'],
+                        )
                 if tipo is not None and producto.tipo != tipo:
                     producto.tipo = tipo
                     campos_a_actualizar.append('tipo')
                 if campos_a_actualizar:
+                    campos_a_actualizar.append('updated_at')
                     producto.save(update_fields=campos_a_actualizar)
 
                 with transaction.atomic(using=database):
@@ -1557,10 +1597,10 @@ def recibir_stock(request):
 @login_required(login_url='login')
 @require_POST
 def api_modificar_stock(request):
-    """Aplica correcciones sobre el producto/variante ya detectado en la recepción.
+    """Aplica correcciones sobre el nombre, atributos y variante detectados.
 
-    No suma stock: corrige marca/corte/tipo del producto y mueve el stock de la
-    variante elegida cuando se cambió el color o el talle cargados por error.
+    No suma stock: corrige el nombre y los atributos del producto, y mueve el
+    stock de la variante elegida cuando se cambió el color o el talle por error.
     """
     if not request.user.is_staff:
         return JsonResponse({'success': False, 'error': 'No autorizado'}, status=403)
@@ -1577,7 +1617,21 @@ def api_modificar_stock(request):
     marca = form.cleaned_data.get('marca')
     calce = form.cleaned_data.get('calce')
     estilo = form.cleaned_data.get('estilo')
+    corte_calce = form.cleaned_data.get('corte_calce')
     tipo = form.cleaned_data.get('tipo')
+    nombre = request.POST.get('nombre')
+    if nombre is not None:
+        nombre = nombre.strip()
+        if not nombre:
+            return JsonResponse({
+                'success': False,
+                'error': 'El nombre del artículo no puede quedar vacío.',
+            }, status=400)
+        if len(nombre) > 200:
+            return JsonResponse({
+                'success': False,
+                'error': 'El nombre del artículo no puede superar los 200 caracteres.',
+            }, status=400)
     codigo = form.cleaned_data['codigo']
     stock_id = request.POST.get('stock_id')
 
@@ -1597,19 +1651,35 @@ def api_modificar_stock(request):
     cambios = []
 
     with transaction.atomic(using=database):
+        if nombre is not None and producto.nombre != nombre:
+            producto.nombre = nombre
+            cambios.append('nombre')
         if 'marca' in request.POST and producto.marca != marca:
             producto.marca = marca
             cambios.append('marca')
-        if calce and producto.calce != calce:
-            producto.calce = calce
-            cambios.append('calce')
-        if estilo is not None and producto.estilo != estilo:
-            producto.estilo = estilo
-            cambios.append('estilo')
+        if 'corte_calce' in request.POST:
+            if producto.corte_calce_id != getattr(corte_calce, 'pk', None):
+                producto.corte_calce = corte_calce
+                producto.sync_corte_calce_fields()
+                cambios.extend(['corte_calce', 'calce', 'estilo'])
+        elif 'calce' in request.POST or 'estilo' in request.POST:
+            legacy_calce = calce if 'calce' in request.POST else producto.calce
+            legacy_estilo = estilo if 'estilo' in request.POST else producto.estilo
+            if (
+                producto.calce != legacy_calce
+                or producto.estilo_id != getattr(legacy_estilo, 'pk', None)
+            ):
+                producto.corte_calce, _ = CorteCalce.objects.get_or_create(
+                    corte=legacy_estilo.nombre if legacy_estilo else '',
+                    calce=legacy_calce or '',
+                )
+                producto.sync_corte_calce_fields()
+                cambios.extend(['corte_calce', 'calce', 'estilo'])
         if tipo is not None and producto.tipo != tipo:
             producto.tipo = tipo
             cambios.append('tipo')
         if cambios:
+            cambios.append('updated_at')
             producto.save(update_fields=cambios)
 
         item = None
@@ -1657,12 +1727,12 @@ def api_modificar_stock(request):
     descripcion_cambios = []
     if 'marca' in cambios:
         descripcion_cambios.append(f'marca "{marca.nombre if marca else "sin marca"}"')
+    if 'nombre' in cambios:
+        descripcion_cambios.append('nombre')
     if cambio_variante:
         descripcion_cambios.append(f'color {color.nombre}, talle {talle.abbreviation}')
-    if 'estilo' in cambios:
-        descripcion_cambios.append('corte')
-    if 'calce' in cambios:
-        descripcion_cambios.append('calce')
+    if 'corte_calce' in cambios:
+        descripcion_cambios.append('corte y calce')
     if 'tipo' in cambios:
         descripcion_cambios.append('tipo de tela')
 
@@ -1678,6 +1748,107 @@ def api_modificar_stock(request):
         'stocks': _stocks_recepcion_data(producto, database),
         'color_id': color.pk,
         'talle_id': talle.pk,
+    })
+
+
+@login_required(login_url='login')
+@require_POST
+def api_actualizar_stock_recepcion(request):
+    if not request.user.is_staff:
+        return JsonResponse({'success': False, 'error': 'No autorizado'}, status=403)
+
+    codigo = request.POST.get('codigo', '').strip()
+    try:
+        color_id = int(request.POST.get('color_id', ''))
+        cantidades_por_talle = json.loads(request.POST.get('stock_por_talle', ''))
+    except (TypeError, ValueError, json.JSONDecodeError):
+        return JsonResponse({
+            'success': False,
+            'error': 'El color y las cantidades por talle son obligatorios.',
+        }, status=400)
+
+    if not codigo or not isinstance(cantidades_por_talle, dict) or not cantidades_por_talle:
+        return JsonResponse({
+            'success': False,
+            'error': 'Indicá un artículo, un color y al menos un talle.',
+        }, status=400)
+
+    cantidades = {}
+    for raw_talle_id, cantidad in cantidades_por_talle.items():
+        try:
+            talle_id = int(raw_talle_id)
+        except (TypeError, ValueError):
+            return JsonResponse({
+                'success': False,
+                'error': 'Se recibió un talle inválido.',
+            }, status=400)
+        if (
+            talle_id <= 0
+            or isinstance(cantidad, bool)
+            or not isinstance(cantidad, int)
+            or cantidad < 0
+            or cantidad > 2147483647
+        ):
+            return JsonResponse({
+                'success': False,
+                'error': 'Las cantidades deben ser números enteros iguales o mayores a cero.',
+            }, status=400)
+        cantidades[talle_id] = cantidad
+
+    database = router.db_for_write(ProductoStock)
+    producto = Producto.objects.using(database).filter(codigo=codigo).first()
+    if producto is None:
+        return JsonResponse({
+            'success': False,
+            'error': f'No se encontró un artículo con el código {codigo}.',
+        }, status=404)
+    if not Color.objects.using(database).filter(pk=color_id, esta_activo=True).exists():
+        return JsonResponse({
+            'success': False,
+            'error': 'El color seleccionado no está disponible.',
+        }, status=400)
+
+    talles = Talle.objects.using(database).filter(
+        pk__in=cantidades,
+        esta_activo=True,
+    ).in_bulk()
+    if len(talles) != len(cantidades):
+        return JsonResponse({
+            'success': False,
+            'error': 'Uno o más talles seleccionados no están disponibles.',
+        }, status=400)
+
+    with transaction.atomic(using=database):
+        producto = (
+            Producto.objects.using(database)
+            .select_for_update()
+            .filter(pk=producto.pk)
+            .first()
+        )
+        if producto is None:
+            return JsonResponse({
+                'success': False,
+                'error': f'No se encontró un artículo con el código {codigo}.',
+            }, status=404)
+        for talle_id, cantidad in cantidades.items():
+            stock, creado = ProductoStock.objects.using(database).get_or_create(
+                producto=producto,
+                color_id=color_id,
+                talle_id=talle_id,
+                defaults={'stock': cantidad},
+            )
+            if not creado and stock.stock != cantidad:
+                ProductoStock.objects.using(database).filter(pk=stock.pk).update(
+                    stock=cantidad,
+                )
+        producto.sync_active_status_with_stock()
+
+    return JsonResponse({
+        'success': True,
+        'mensaje': f'Se actualizaron las cantidades de {producto.nombre} para el color seleccionado.',
+        'producto': _producto_recepcion_data(producto),
+        'stocks': _stocks_recepcion_data(producto, database),
+        'color_id': color_id,
     })
 
 
@@ -1883,6 +2054,44 @@ def api_agregar_calce(request):
 
 
 @login_required(login_url='login')
+def api_agregar_corte_calce(request):
+    if not request.user.is_staff:
+        return JsonResponse({'success': False, 'error': 'No autorizado'}, status=403)
+
+    if request.method != 'POST':
+        return JsonResponse({'success': False, 'error': 'Método no permitido'}, status=405)
+
+    corte = _capitalize_catalog_name(request.POST.get('corte', ''))
+    calce = _capitalize_catalog_name(request.POST.get('calce', ''))
+    if not corte and not calce:
+        return JsonResponse({
+            'success': False,
+            'error': 'Ingresá al menos un corte o un calce.',
+        }, status=400)
+    if len(corte) > 100 or len(calce) > 100:
+        return JsonResponse({
+            'success': False,
+            'error': 'El corte y el calce admiten hasta 100 caracteres.',
+        }, status=400)
+    if CorteCalce.objects.filter(
+        corte__iexact=corte,
+        calce__iexact=calce,
+    ).exists():
+        return JsonResponse({
+            'success': False,
+            'error': 'Ya existe esta combinación de corte y calce.',
+        }, status=409)
+
+    combinacion = CorteCalce.objects.create(corte=corte, calce=calce)
+    return JsonResponse({
+        'success': True,
+        'id': combinacion.pk,
+        'value': combinacion.pk,
+        'nombre': str(combinacion),
+    })
+
+
+@login_required(login_url='login')
 def api_agregar_talle(request):
     if not request.user.is_staff:
         return JsonResponse({'success': False, 'error': 'No autorizado'}, status=403)
@@ -1943,7 +2152,16 @@ def api_crear_producto_rapido(request):
 
     estilo_id = request.POST.get('estilo')
     tipo_id = request.POST.get('tipo')
+    corte_calce_id = request.POST.get('corte_calce')
     calce = request.POST.get('calce', '').strip()
+    combinacion = None
+    if corte_calce_id:
+        combinacion = CorteCalce.objects.filter(pk=corte_calce_id).first()
+        if combinacion is None:
+            return JsonResponse({
+                'success': False,
+                'error': 'La combinación de corte y calce seleccionada no es válida.',
+            }, status=400)
     valid_calces = {value for value, _ in Producto.CALCE_CHOICES}
     valid_calces.update(Calce.objects.values_list('nombre', flat=True))
     if calce and calce not in valid_calces:
@@ -1957,16 +2175,30 @@ def api_crear_producto_rapido(request):
     if Producto.objects.filter(codigo=codigo).exists():
         producto = Producto.objects.filter(codigo=codigo).first()
     else:
+        estilo = Estilo.objects.filter(pk=estilo_id).first() if estilo_id else None
+        if estilo_id and estilo is None:
+            return JsonResponse({'success': False, 'error': 'El corte seleccionado no es válido.'}, status=400)
         producto = Producto.objects.create(
             codigo=codigo,
             nombre=nombre,
             precio=precio_val,
             descripcion=descripcion,
-            calce=calce,
-            estilo_id=estilo_id if estilo_id else None,
+            calce=combinacion.calce if combinacion else calce,
+            estilo=estilo,
+            corte_calce=combinacion,
             tipo_id=tipo_id if tipo_id else None,
             esta_activo=True,
         )
+        if combinacion:
+            producto.sync_corte_calce_fields()
+            producto.save(update_fields=['calce', 'estilo'])
+        elif estilo or calce:
+            producto.corte_calce, _ = CorteCalce.objects.get_or_create(
+                corte=estilo.nombre if estilo else '',
+                calce=calce,
+            )
+            producto.sync_corte_calce_fields()
+            producto.save(update_fields=['corte_calce', 'calce', 'estilo'])
 
     stocks = _stocks_recepcion_data(producto, database='default')
     return JsonResponse({
@@ -2049,6 +2281,8 @@ def api_agregar_tipo(request):
 
 
 @login_required(login_url='login')
+@login_required(login_url='login')
+@require_POST
 def api_deshacer_stock(request):
     if not request.user.is_staff:
         return JsonResponse({'success': False, 'error': 'No autorizado'}, status=403)
@@ -2056,33 +2290,52 @@ def api_deshacer_stock(request):
     if request.method != 'POST':
         return JsonResponse({'success': False, 'error': 'Método no permitido'}, status=405)
 
-    producto_id = request.POST.get('producto_id')
-    color_id = request.POST.get('color_id')
-    talle_id = request.POST.get('talle_id')
-    cantidad = request.POST.get('cantidad', 1)
-
     try:
-        cantidad = int(cantidad)
+        producto_id = int(request.POST.get('producto_id', ''))
+        color_id = int(request.POST.get('color_id', ''))
+        talle_id = int(request.POST.get('talle_id', ''))
+        cantidad = int(request.POST.get('cantidad', ''))
     except (ValueError, TypeError):
-        cantidad = 1
+        return JsonResponse({
+            'success': False,
+            'error': 'El producto, la variante y la cantidad deben ser válidos.',
+        }, status=400)
+    if min(producto_id, color_id, talle_id, cantidad) <= 0:
+        return JsonResponse({
+            'success': False,
+            'error': 'La cantidad a eliminar debe ser mayor a cero.',
+        }, status=400)
 
-    stock_item = ProductoStock.objects.filter(
-        producto_id=producto_id,
-        color_id=color_id,
-        talle_id=talle_id,
-    ).first()
+    database = router.db_for_write(ProductoStock)
 
-    if not stock_item:
-        return JsonResponse({'success': False, 'error': 'Variante de stock no encontrada.'})
-
-    with transaction.atomic():
-        nuevo_stock = max(0, stock_item.stock - cantidad)
+    with transaction.atomic(using=database):
+        stock_item = (
+            ProductoStock.objects.using(database)
+            .select_for_update()
+            .filter(
+                producto_id=producto_id,
+                color_id=color_id,
+                talle_id=talle_id,
+            )
+            .first()
+        )
+        if not stock_item:
+            return JsonResponse({
+                'success': False,
+                'error': 'Variante de stock no encontrada.',
+            }, status=404)
+        if stock_item.stock < cantidad:
+            return JsonResponse({
+                'success': False,
+                'error': 'No se puede eliminar ese ingreso: ya no hay suficientes unidades disponibles.',
+            }, status=409)
+        nuevo_stock = stock_item.stock - cantidad
         stock_item.stock = nuevo_stock
         stock_item.save(update_fields=['stock'])
         stock_item.producto.sync_active_status_with_stock()
 
     stocks = list(
-        ProductoStock.objects.filter(producto_id=producto_id)
+        ProductoStock.objects.using(database).filter(producto_id=producto_id)
         .values('id', 'color_id', 'talle_id', 'stock')
     )
     return JsonResponse({
