@@ -740,11 +740,11 @@
         function applyBarcode(svgId, code) {
             const svg = document.getElementById(svgId);
             if (!svg || typeof JsBarcode === 'undefined') return;
-            const ean13 = toEan13(code);
+            const clean = String(code || 'CM-001').trim();
             try {
-                JsBarcode(svg, ean13, {
-                    format: 'EAN13',
-                    width: 1.35,
+                JsBarcode(svg, clean, {
+                    format: 'CODE128',
+                    width: 1.4,
                     height: 26,
                     displayValue: false,
                     margin: 0
@@ -1021,8 +1021,7 @@
                 }
 
                 if (showBarcode) {
-                    const ean13 = toEan13(codigo);
-                    cmds.push(`BARCODE ${16 + ox},${94 + oy},"EAN13",64,0,0,2,2,"${ean13}"`);
+                    cmds.push(`BARCODE ${16 + ox},${94 + oy},"128",64,0,0,2,2,"${tsplEscape(codigo)}"`);
                     cmds.push(`TEXT ${16 + ox},${164 + oy},"1",0,1,1,"${tsplEscape(codigo)}"`);
                 } else {
                     cmds.push(`TEXT ${16 + ox},${110 + oy},"2",0,1,1,"${tsplEscape(codigo)}"`);
