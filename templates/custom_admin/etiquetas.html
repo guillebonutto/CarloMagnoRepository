@@ -960,12 +960,15 @@
         }
 
         function tsplEscape(text) {
-            return String(text || '').replace(/"/g, "'").replace(/[\r\n]+/g, ' ');
+            return String(text || '')
+                .normalize('NFD').replace(/[\u0300-\u036f]/g, '')
+                .replace(/"/g, "'")
+                .replace(/[\r\n]+/g, ' ');
         }
 
         function buildTspl58x34(items) {
             const ox = Math.round(parseFloat(optOffsetX.value || 0) * 8);
-            const oy = Math.round((parseFloat(optOffsetY.value || 0) - 4) * 8);
+            const oy = Math.round(parseFloat(optOffsetY.value || 0) * 8);
             const showStore = optStore.checked;
             const showPrice = optPrice.checked;
             const showVariant = optVariant.checked;
@@ -1019,15 +1022,15 @@
 
                 if (showBarcode) {
                     const ean13 = toEan13(codigo);
-                    cmds.push(`BARCODE ${14 + ox},${105 + oy},"EAN13",84,0,0,2,2,"${ean13}"`);
-                    cmds.push(`TEXT ${14 + ox},${195 + oy},"1",0,1,1,"${tsplEscape(codigo)}"`);
+                    cmds.push(`BARCODE ${14 + ox},${90 + oy},"EAN13",68,0,0,2,2,"${ean13}"`);
+                    cmds.push(`TEXT ${14 + ox},${164 + oy},"1",0,1,1,"${tsplEscape(codigo)}"`);
                 } else {
-                    cmds.push(`TEXT ${14 + ox},${120 + oy},"2",0,1,1,"${tsplEscape(codigo)}"`);
+                    cmds.push(`TEXT ${14 + ox},${110 + oy},"2",0,1,1,"${tsplEscape(codigo)}"`);
                 }
 
                 if (showQr) {
                     const qrData = getQrContent(item);
-                    cmds.push(`QRCODE ${340 + ox},${102 + oy},M,4,A,0,"${tsplEscape(qrData)}"`);
+                    cmds.push(`QRCODE ${330 + ox},${86 + oy},L,3,A,0,"${tsplEscape(qrData)}"`);
                 }
                 cmds.push(`PRINT ${qty},1`);
             });
