@@ -917,6 +917,24 @@ class ReintegroMercadoPago(models.Model):
         ordering = ['-fecha']
 
 
+class VentaPosPendienteMercadoPago(models.Model):
+    external_reference = models.UUIDField(unique=True, editable=False)
+    items = models.JSONField()
+    tipo_comprobante = models.CharField(max_length=15)
+    descuento = models.DecimalField(max_digits=12, decimal_places=2)
+    total = models.DecimalField(max_digits=12, decimal_places=2)
+    vendedor = models.ForeignKey(
+        User,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+    )
+    fecha_creacion = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ['-fecha_creacion']
+
+
 class RubroCaja(models.Model):
     TIPO_CHOICES = [('INGRESO', 'Ingreso'), ('EGRESO', 'Egreso')]
     nombre = models.CharField(max_length=80)

@@ -32,6 +32,7 @@ from productos.models import (
     ProductoStock,
     Talle,
     Venta,
+    VentaPosPendienteMercadoPago,
 )
 
 TIPOS_COMPROBANTE = [
@@ -763,6 +764,14 @@ def api_preferencia_mercado_pago(request):
         return JsonResponse({'ok': False, 'error': str(exc)}, status=400)
 
     external_reference = uuid.uuid4()
+    pending_sale = VentaPosPendienteMercadoPago.objects.create(
+        external_reference=external_reference,
+        items=preparados,
+        tipo_comprobante=tipo,
+        descuento=descuento,
+        total=total,
+        vendedor=request.user,
+    )
     pos_url = request.build_absolute_uri(reverse('pos_app'))
     success_url = f'{pos_url}?mp_reference={external_reference}'
     failure_url = f'{pos_url}?mp_reference={external_reference}&mp_status=failure'
@@ -806,6 +815,7 @@ def api_preferencia_mercado_pago(request):
             pending_url,
         )
     except (ValueError, RequestException) as exc:
+        pending_sale.delete()
         return JsonResponse({
             'ok': False,
             'error': f'No se pudo iniciar Mercado Pago: {exc}',
@@ -816,19 +826,11 @@ def api_preferencia_mercado_pago(request):
     else:
         init_point = preference.get('init_point') or preference.get('sandbox_init_point')
     if not init_point:
+        pending_sale.delete()
         return JsonResponse({
             'ok': False,
             'error': 'Mercado Pago no devolvió el enlace de pago.',
         }, status=502)
-
-    pending = dict(request.session.get('pos_mp_pending', {}))
-    pending[str(external_reference)] = {
-        'items': preparados,
-        'tipo_comprobante': tipo,
-        'descuento': str(descuento),
-        'total': str(total),
-    }
-    request.session['pos_mp_pending'] = dict(list(pending.items())[-10:])
 
     return JsonResponse({
         'ok': True,
@@ -852,8 +854,6 @@ def api_confirmar_pago_mercado_pago(request):
 
     reference_key = str(external_reference)
     payment_status = str(data.get('status', '')).lower()
-    pending = request.session.get('pos_mp_pending', {})
-    pending_sale = pending.get(reference_key)
 
     if payment_status in {'pending', 'in_process'}:
         return JsonResponse({
@@ -864,8 +864,9 @@ def api_confirmar_pago_mercado_pago(request):
         })
 
     if payment_status != 'approved':
-        pending.pop(reference_key, None)
-        request.session['pos_mp_pending'] = pending
+        VentaPosPendienteMercadoPago.objects.filter(
+            external_reference=external_reference,
+        ).delete()
         return JsonResponse({
             'ok': True,
             'paid': False,
@@ -881,10 +882,13 @@ def api_confirmar_pago_mercado_pago(request):
             'recibido': _money(existing_sale.total),
             'vuelto': 0,
         })
+    pending_sale = VentaPosPendienteMercadoPago.objects.filter(
+        external_reference=external_reference,
+    ).first()
     if not pending_sale:
         return JsonResponse({
             'ok': False,
-            'error': 'No se encontró la venta pendiente de este pago en esta sesión.',
+            'error': 'No se encontró la venta pendiente de este pago en el servidor.',
         }, status=404)
 
     payment_id = str(data.get('payment_id', ''))
@@ -908,8 +912,8 @@ def api_confirmar_pago_mercado_pago(request):
         pago_total = Decimal(str(payment.get('transaction_amount'))).quantize(
             Decimal('0.01'),
         )
-        venta_total = Decimal(pending_sale['total']).quantize(Decimal('0.01'))
-    except (InvalidOperation, TypeError, KeyError):
+        venta_total = pending_sale.total.quantize(Decimal('0.01'))
+    except (InvalidOperation, TypeError, AttributeError):
         return JsonResponse({
             'ok': False,
             'error': 'Mercado Pago devolvió un importe inválido.',
@@ -929,31 +933,30 @@ def api_confirmar_pago_mercado_pago(request):
     try:
         with transaction.atomic():
             preparados, subtotal = _preparar_items_venta(
-                pending_sale['items'],
-                pending_sale['tipo_comprobante'],
+                pending_sale.items,
+                pending_sale.tipo_comprobante,
                 'COBRADA',
             )
-            descuento = Decimal(pending_sale['descuento'])
+            descuento = pending_sale.descuento
             if max(Decimal('0'), subtotal - descuento) != venta_total:
                 raise PosValidationError(
                     'El importe de la venta cambió durante el pago.'
                 )
             venta = registrar_venta_pos(
                 preparados,
-                tipo_comprobante=pending_sale['tipo_comprobante'],
+                tipo_comprobante=pending_sale.tipo_comprobante,
                 medio_pago='MP',
                 descuento=descuento,
-                vendedor=request.user,
+                vendedor=pending_sale.vendedor or request.user,
                 estado='COBRADA',
                 origen_stock='web',
                 external_id=external_reference,
                 external_payment_id=payment_id,
             )
+            pending_sale.delete()
     except PosValidationError as exc:
         return JsonResponse({'ok': False, 'error': str(exc)}, status=409)
 
-    pending.pop(reference_key, None)
-    request.session['pos_mp_pending'] = pending
     return JsonResponse({
         'ok': True,
         'paid': True,

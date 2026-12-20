@@ -43,6 +43,7 @@ from productos.models import (
     Venta,
     VentaItem,
     VentaPago,
+    VentaPosPendienteMercadoPago,
     Vendedor,
 )
 
@@ -1349,6 +1350,11 @@ class PosPaymentTests(TestCase):
         )
         self.assertFalse(Venta.objects.exists())
         external_reference = response.json()['external_reference']
+        self.assertTrue(
+            VentaPosPendienteMercadoPago.objects.filter(
+                external_reference=external_reference,
+            ).exists()
+        )
         preference_args = (
             mercado_pago_service.return_value.crear_preferencia_pos.call_args.args
         )
@@ -1369,6 +1375,8 @@ class PosPaymentTests(TestCase):
             'payment_id': '123456789',
             'status': 'approved',
         }
+        self.client.session.flush()
+        self.client.force_login(self.admin)
         response = self.client.post(
             reverse('pos_api_mp_confirmar'),
             data=json.dumps(confirmation),
@@ -1381,6 +1389,11 @@ class PosPaymentTests(TestCase):
         self.assertEqual(venta.medio_pago, 'MP')
         self.assertEqual(venta.pagos.get().medio_pago, 'MP')
         self.assertEqual(MovimientoCaja.objects.get().medio_pago, 'MP')
+        self.assertFalse(
+            VentaPosPendienteMercadoPago.objects.filter(
+                external_reference=external_reference,
+            ).exists()
+        )
         self.stock.refresh_from_db()
         self.assertEqual(self.stock.stock, 4)
 
