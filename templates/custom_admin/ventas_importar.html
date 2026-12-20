@@ -1,0 +1,15 @@
+{% extends 'custom_admin/base.html' %}
+{% block title %}Importar Comprobantes - Carlo Magno{% endblock %}
+{% block content %}
+<div class="container py-4">
+  <h2 class="mb-4"><i class="fas fa-file-import me-2"></i>Importar Comprobantes Históricos</h2>
+  <div class="card"><div class="card-body">
+    <p>El archivo XLSX debe contener: <code>numero, tipo_comprobante, fecha, estado, total, medio_pago</code>. Opcionales: <code>cliente_email, detalle</code>.</p>
+    <p class="text-muted">La importación solo crea historial interno; no modifica stock, caja ni estado fiscal y se cancela completa si hay errores.</p>
+    <form method="post" enctype="multipart/form-data">
+      {% csrf_token %}<input class="form-control mb-3" type="file" name="archivo" accept=".xlsx" required>
+      <button class="btn btn-primary">Importar</button>
+    </form>
+  </div></div>
+</div>
+{% endblock %}

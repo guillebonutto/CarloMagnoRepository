@@ -1,0 +1,31 @@
+{% extends 'custom_admin/base.html' %}
+{% block title %}{{ titulo }} - Carlo Magno{% endblock %}
+{% block content %}
+<div class="container-fluid py-4">
+  <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-4">
+    <h2 class="mb-0"><i class="fas {{ icono }} me-2"></i>{{ titulo }}</h2>
+    <div class="d-flex gap-2">
+      <a class="btn btn-success" href="{% url 'ventas_exportar' %}">Exportar Excel</a>
+      <a class="btn btn-primary" href="{% url 'pos_app' %}">Abrir POS</a>
+    </div>
+  </div>
+  <div class="card">
+    <div class="table-responsive">
+      <table class="table table-hover align-middle mb-0">
+        <thead><tr><th>Número</th><th>Fecha</th><th>Tipo</th><th>Estado</th><th>Cliente</th><th>Relacionado</th><th class="text-end">Total</th></tr></thead>
+        <tbody>
+          {% for venta in ventas %}
+          <tr>
+            <td>{{ venta.numero|default:"-" }}</td><td>{{ venta.fecha|date:"d/m/Y H:i" }}</td>
+            <td>{{ venta.get_tipo_comprobante_display }}</td><td>{{ venta.get_estado_display }}</td>
+            <td>{{ venta.cliente|default:"-" }}</td>
+            <td>{{ venta.comprobante_referencia.numero|default:"-" }}</td>
+            <td class="text-end">${{ venta.total|floatformat:2 }}</td>
+          </tr>
+          {% empty %}<tr><td colspan="7" class="text-center text-muted py-4">No hay comprobantes para mostrar.</td></tr>{% endfor %}
+        </tbody>
+      </table>
+    </div>
+  </div>
+</div>
+{% endblock %}

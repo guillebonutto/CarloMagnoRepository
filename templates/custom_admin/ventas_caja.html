@@ -1,0 +1,47 @@
+{% extends 'custom_admin/base.html' %}
+{% block title %}{% if solo_ingresos %}Resumen de Ingresos{% else %}Control de Caja{% endif %} - Carlo Magno{% endblock %}
+{% block content %}
+<div class="container-fluid py-4">
+  <h2 class="mb-4"><i class="fas fa-cash-register me-2"></i>{% if solo_ingresos %}Resumen de Ingresos (caja){% else %}Control de Caja{% endif %}</h2>
+  <form method="get" class="row g-2 mb-3">
+    <div class="col-auto"><label class="form-label" for="desde">Desde</label><input id="desde" class="form-control" type="date" name="desde" value="{{ desde }}"></div>
+    <div class="col-auto"><label class="form-label" for="hasta">Hasta</label><input id="hasta" class="form-control" type="date" name="hasta" value="{{ hasta }}"></div>
+    <div class="col-auto align-self-end"><button class="btn btn-primary">Filtrar</button></div>
+  </form>
+
+  <div class="row g-3 mb-4">
+    <div class="col-md-4"><div class="card card-body"><span>Ingresos</span><strong>${{ ingresos|floatformat:2 }}</strong></div></div>
+    <div class="col-md-4"><div class="card card-body"><span>Egresos</span><strong>${{ egresos|floatformat:2 }}</strong></div></div>
+    <div class="col-md-4"><div class="card card-body"><span>Saldo neto del período</span><strong>${{ saldo|floatformat:2 }}</strong></div></div>
+  </div>
+
+  {% if not solo_ingresos %}
+  <div class="card mb-4">
+    <div class="card-header">Registrar movimiento manual</div>
+    <div class="card-body">
+      <form method="post" class="row g-2">
+        {% csrf_token %}
+        <div class="col-md-2"><select class="form-select" name="tipo"><option value="EGRESO">Egreso</option><option value="INGRESO">Ingreso</option></select></div>
+        <div class="col-md-4"><input class="form-control" name="concepto" maxlength="160" placeholder="Concepto" required></div>
+        <div class="col-md-2"><select class="form-select" name="medio_pago">{% for value,label in medios_pago %}<option value="{{ value }}">{{ label }}</option>{% endfor %}</select></div>
+        <div class="col-md-2"><input class="form-control" type="number" min="0.01" step="0.01" name="monto" placeholder="Importe" required></div>
+        <div class="col-md-2"><button class="btn btn-success w-100">Registrar</button></div>
+      </form>
+    </div>
+  </div>
+  {% endif %}
+
+  <div class="card">
+    <div class="table-responsive">
+      <table class="table table-hover mb-0">
+        <thead><tr><th>Fecha</th><th>Tipo</th><th>Concepto</th><th>Rubro</th><th>Medio</th><th class="text-end">Importe</th></tr></thead>
+        <tbody>
+          {% for movimiento in movimientos %}
+          <tr><td>{{ movimiento.fecha|date:"d/m/Y H:i" }}</td><td>{{ movimiento.get_tipo_display }}</td><td>{{ movimiento.concepto }}</td><td>{{ movimiento.rubro|default:"-" }}</td><td>{{ movimiento.medio_pago }}</td><td class="text-end">${{ movimiento.monto|floatformat:2 }}</td></tr>
+          {% empty %}<tr><td colspan="6" class="text-center text-muted py-4">No hay movimientos en el período.</td></tr>{% endfor %}
+        </tbody>
+      </table>
+    </div>
+  </div>
+</div>
+{% endblock %}

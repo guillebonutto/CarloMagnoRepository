@@ -5,6 +5,7 @@ from django_countries.fields import CountryField
 from io import BytesIO
 from django.core.files.uploadedfile import InMemoryUploadedFile
 from django.contrib.auth.models import User
+from django.utils import timezone
 import sys
 
 class Categoria(models.Model):
@@ -663,6 +664,12 @@ class Pedido(models.Model):
         ('pagado', 'Pagado'),
         ('fallido', 'Fallido'),
     ]
+    ESTADOS_ENTREGA = [
+        ('PENDIENTE', 'Pendiente'),
+        ('PREPARACION', 'En preparación'),
+        ('ENVIADO', 'Enviado'),
+        ('ENTREGADO', 'Entregado'),
+    ]
 
     usuario = models.ForeignKey(User, on_delete=models.SET_NULL, null=True, blank=True, verbose_name='Cliente')
     email = models.EmailField(verbose_name='Email de Contacto')
@@ -671,6 +678,12 @@ class Pedido(models.Model):
     total = models.DecimalField(max_digits=12, decimal_places=2, verbose_name='Total')
     cupon = models.ForeignKey(Cupon, on_delete=models.SET_NULL, null=True, blank=True, verbose_name='Cupón Usado')
     estado_pago = models.CharField(max_length=20, choices=ESTADOS_PAGO, default='pendiente')
+    estado_entrega = models.CharField(
+        max_length=20,
+        choices=ESTADOS_ENTREGA,
+        default='PENDIENTE',
+        db_index=True,
+    )
     mercadopago_id = models.CharField(max_length=100, blank=True, null=True)
     fecha_creacion = models.DateTimeField(auto_now_add=True, verbose_name='Fecha de Compra')
 
@@ -790,6 +803,7 @@ class Venta(models.Model):
         ('FACTURA_INT', 'Factura Interna'),
         ('PRESUPUESTO', 'Presupuesto'),
         ('NC', 'Nota de Crédito'),
+        ('ND', 'Nota de Débito'),
     ]
     MEDIO_PAGO = [
         ('EFECTIVO', 'Efectivo'),
@@ -804,6 +818,14 @@ class Venta(models.Model):
     external_id = models.UUIDField(default=uuid.uuid4, unique=True, editable=False)
     numero = models.CharField(max_length=30, unique=True, blank=True)
     tipo_comprobante = models.CharField(max_length=15, choices=TIPO_COMPROBANTE, default='TICKET')
+    comprobante_referencia = models.ForeignKey(
+        'self',
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name='comprobantes_relacionados',
+    )
+    detalle_comprobante = models.CharField(max_length=200, blank=True, default='')
     cliente = models.ForeignKey(Cliente, on_delete=models.SET_NULL, null=True, blank=True, related_name='ventas_pos')
     vendedor = models.ForeignKey('auth.User', on_delete=models.SET_NULL, null=True, blank=True)
     medio_pago = models.CharField(max_length=20, choices=MEDIO_PAGO, default='EFECTIVO')
@@ -855,10 +877,44 @@ class VentaPago(models.Model):
     venta = models.ForeignKey(Venta, related_name='pagos', on_delete=models.CASCADE)
     medio_pago = models.CharField(max_length=20, choices=Venta.MEDIO_PAGO, default='EFECTIVO')
     monto = models.DecimalField(max_digits=12, decimal_places=2)
+    external_payment_id = models.CharField(max_length=50, blank=True, default='', db_index=True)
     fecha = models.DateTimeField(auto_now_add=True)
 
     def __str__(self):
         return f"{self.medio_pago}: ${self.monto}"
+
+
+class ReintegroMercadoPago(models.Model):
+    ESTADO_CHOICES = [
+        ('PENDIENTE', 'Pendiente de conciliación'),
+        ('APROBADO', 'Aprobado'),
+        ('RECHAZADO', 'Rechazado'),
+    ]
+
+    venta_pago = models.ForeignKey(
+        VentaPago,
+        on_delete=models.PROTECT,
+        related_name='reintegros',
+    )
+    external_id = models.UUIDField(default=uuid.uuid4, unique=True, editable=False)
+    external_refund_id = models.CharField(max_length=50, blank=True, default='')
+    solicitado_por = models.ForeignKey(
+        User,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+    )
+    monto = models.DecimalField(max_digits=12, decimal_places=2)
+    estado = models.CharField(
+        max_length=12,
+        choices=ESTADO_CHOICES,
+        default='PENDIENTE',
+    )
+    detalle = models.CharField(max_length=240, blank=True, default='')
+    fecha = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ['-fecha']
 
 
 class RubroCaja(models.Model):
@@ -949,6 +1005,13 @@ class MovimientoProveedor(models.Model):
     TIPO_CHOICES = [('CARGO', 'Cargo'), ('PAGO', 'Pago')]
     external_id = models.UUIDField(null=True, blank=True, unique=True, editable=False)
     proveedor = models.ForeignKey(Proveedor, on_delete=models.CASCADE, related_name='movimientos')
+    documento = models.ForeignKey(
+        'DocumentoProveedor',
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name='movimientos',
+    )
     fecha = models.DateTimeField(auto_now_add=True)
     tipo = models.CharField(max_length=10, choices=TIPO_CHOICES, default='CARGO')
     concepto = models.CharField(max_length=160)
@@ -976,6 +1039,13 @@ class PedidoProveedor(models.Model):
 
 class VencimientoProveedor(models.Model):
     proveedor = models.ForeignKey(Proveedor, on_delete=models.CASCADE, related_name='vencimientos')
+    documento = models.ForeignKey(
+        'DocumentoProveedor',
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name='vencimientos',
+    )
     fecha_venc = models.DateField()
     concepto = models.CharField(max_length=140, blank=True, default='')
     monto = models.DecimalField(max_digits=12, decimal_places=2, default=0)
@@ -985,6 +1055,75 @@ class VencimientoProveedor(models.Model):
         verbose_name = 'Vencimiento de Proveedor'
         verbose_name_plural = 'Vencimientos de Proveedores'
         ordering = ['pagado', 'fecha_venc']
+
+
+class DocumentoProveedor(models.Model):
+    TIPO_CHOICES = [
+        ('COMPROBANTE', 'Comprobante de compra'),
+        ('COMPRA_ARTICULOS', 'Compra de artículos'),
+        ('GASTO', 'Comprobante de gastos'),
+    ]
+
+    proveedor = models.ForeignKey(
+        Proveedor,
+        on_delete=models.PROTECT,
+        related_name='documentos',
+    )
+    tipo = models.CharField(max_length=20, choices=TIPO_CHOICES)
+    numero = models.CharField(max_length=60, blank=True, default='')
+    fecha = models.DateField(default=timezone.localdate)
+    vencimiento = models.DateField(null=True, blank=True)
+    detalle = models.CharField(max_length=200, blank=True, default='')
+    total = models.DecimalField(
+        max_digits=12,
+        decimal_places=2,
+        validators=[MinValueValidator(0)],
+    )
+    registrado_por = models.ForeignKey(
+        User,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+    )
+    creado = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ['-fecha', '-id']
+        constraints = [
+            models.UniqueConstraint(
+                fields=['proveedor', 'numero'],
+                condition=~models.Q(numero=''),
+                name='unique_supplier_document_number',
+            ),
+        ]
+
+    def __str__(self):
+        return f'{self.get_tipo_display()} {self.numero or self.pk} - {self.proveedor}'
+
+
+class DocumentoProveedorItem(models.Model):
+    documento = models.ForeignKey(
+        DocumentoProveedor,
+        on_delete=models.CASCADE,
+        related_name='items',
+    )
+    producto = models.ForeignKey(
+        Producto,
+        on_delete=models.PROTECT,
+        related_name='compras',
+    )
+    color = models.ForeignKey(Color, on_delete=models.PROTECT)
+    talle = models.ForeignKey(Talle, on_delete=models.PROTECT)
+    cantidad = models.PositiveIntegerField(validators=[MinValueValidator(1)])
+    costo_unitario = models.DecimalField(
+        max_digits=12,
+        decimal_places=2,
+        validators=[MinValueValidator(0)],
+    )
+    subtotal = models.DecimalField(max_digits=12, decimal_places=2)
+
+    class Meta:
+        ordering = ['id']
 
 
 class Tarjeta(models.Model):

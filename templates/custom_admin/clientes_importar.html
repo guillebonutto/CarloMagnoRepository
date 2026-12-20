@@ -1,0 +1,30 @@
+{% extends 'custom_admin/base.html' %}
+{% block title %}Importar Clientes - Carlo Magno{% endblock %}
+{% block content %}
+<div class="container py-4">
+  <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-4">
+    <h2 class="mb-0"><i class="fas fa-file-import me-2"></i>Importar Clientes</h2>
+    <a class="btn btn-outline-secondary" href="{% url 'clientes' %}">Volver a Clientes</a>
+  </div>
+
+  <div class="card">
+    <div class="card-body">
+      <p>Subí un archivo <strong>.xlsx</strong> de hasta 5 MB. Se aceptan las columnas
+        <code>nombre</code>, <code>apellidos</code> y <code>email</code> como obligatorias;
+        también <code>tratamiento</code>, <code>grupo</code>, <code>activado</code>,
+        <code>boletin</code> y <code>ofertas_asociados</code>.</p>
+      <p class="text-muted">Los clientes con un email existente se actualizan. Si alguna fila
+        es inválida, no se importa ninguna.</p>
+      <form method="post" enctype="multipart/form-data">
+        {% csrf_token %}
+        <div class="mb-3">
+          <label for="archivo" class="form-label">Archivo Excel</label>
+          <input id="archivo" class="form-control" type="file" name="archivo"
+                 accept=".xlsx" required>
+        </div>
+        <button class="btn btn-primary"><i class="fas fa-upload me-1"></i>Importar</button>
+      </form>
+    </div>
+  </div>
+</div>
+{% endblock %}

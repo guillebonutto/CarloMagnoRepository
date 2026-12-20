@@ -56,43 +56,86 @@
                 </a>
             </div>
             
-            <!-- Pedidos -->
-            <div class="menu-group">
-                <a href="javascript:void(0)" class="main-link toggle-btn" data-target="submenu-pedidos">
-                    <i class="fas fa-shopping-basket me-2"></i> Pedidos <i class="fas fa-chevron-down ms-auto float-end mt-1 small"></i>
-                </a>
-                <div class="submenu" id="submenu-pedidos" style="display: none;">
-                    <a href="{% url 'pedidos_panel' %}" class="{% if request.resolver_match.url_name == 'pedidos_panel' %}active{% endif %}"><i class="fas fa-list-ul me-2"></i> Ver Pedidos</a>
-                    <a href="{% url 'ventas_panel' %}" class="{% if request.resolver_match.url_name == 'ventas_panel' %}active{% endif %}"><i class="fas fa-file-invoice me-2"></i> Facturas y Ventas</a>
-                </div>
-            </div>
-
-            <!-- Catálogo -->
-            <div class="menu-group">
-                <a href="javascript:void(0)" class="main-link toggle-btn" data-target="submenu-catalogos">
-                    <i class="fas fa-tags me-2"></i> Catálogo <i class="fas fa-chevron-down ms-auto float-end mt-1 small"></i>
-                </a>
-                <div class="submenu" id="submenu-catalogos" style="display: block;">
-                    <a href="{% url 'admin_productos' %}" class="{% if request.resolver_match.url_name == 'admin_productos' %}active{% endif %}">📦 Productos</a>
-                    <a href="{% url 'categorias' %}" class="{% if request.resolver_match.url_name == 'categorias' %}active{% endif %}">📁 Categorías</a>
-                    <a href="{% url 'colores' %}" class="{% if request.resolver_match.url_name == 'colores' %}active{% endif %}">🎨 Colores</a>
-                    <a href="{% url 'marcas' %}" class="{% if request.resolver_match.url_name == 'marcas' %}active{% endif %}">🏷️ Marcas</a>
-                    <a href="{% url 'talles' %}" class="{% if request.resolver_match.url_name == 'talles' %}active{% endif %}">📏 Talles</a>
-                    <a href="{% url 'cortes_calces' %}" class="{% if request.resolver_match.url_name == 'cortes_calces' %}active{% endif %}">✨ Corte y calce</a>
-                    <a href="{% url 'tipos' %}" class="{% if request.resolver_match.url_name == 'tipos' %}active{% endif %}">🧵 Tipos de tela</a>
-                    <a href="{% url 'imprimir_etiquetas' %}" class="{% if request.resolver_match.url_name == 'imprimir_etiquetas' %}active{% endif %}"><i class="fas fa-barcode me-2"></i> Etiquetas 50x25</a>
-                    <a href="{% url 'cupones_panel' %}" class="{% if request.resolver_match.url_name == 'cupones_panel' %}active{% endif %}"><i class="fas fa-ticket-alt me-2"></i> Cupones</a>
-                </div>
-            </div>
-
             <!-- Clientes -->
             <div class="menu-group">
                 <a href="javascript:void(0)" class="main-link toggle-btn" data-target="submenu-clientes">
                     <i class="fas fa-users me-2"></i> Clientes <i class="fas fa-chevron-down ms-auto float-end mt-1 small"></i>
                 </a>
                 <div class="submenu" id="submenu-clientes" style="display: none;">
-                    <a href="{% url 'clientes' %}">👤 Gestión Clientes</a>
-                    <a href="{% url 'direcciones' %}">📍 Direcciones</a>
+                    <a href="{% url 'clientes' %}">Listado</a>
+                    <a href="{% url 'agregar_cliente' %}">Alta Nuevo Cliente</a>
+                    <a href="/panel/clientes/saldos/">Listado de Saldos</a>
+                    <a href="/panel/clientes/importar/">Importar Clientes desde Archivo Excel</a>
+                    <a href="/panel/clientes/exportar/">Exportar Clientes</a>
+                    <a href="{% url 'direcciones' %}">Direcciones</a>
+                </div>
+            </div>
+
+            <!-- Artículos -->
+            <div class="menu-group">
+                <a href="javascript:void(0)" class="main-link toggle-btn" data-target="submenu-articulos">
+                    <i class="fas fa-tags me-2"></i> Artículos <i class="fas fa-chevron-down ms-auto float-end mt-1 small"></i>
+                </a>
+                <div class="submenu" id="submenu-articulos" style="display: none;">
+                    <a href="{% url 'admin_productos' %}" class="{% if request.resolver_match.url_name == 'admin_productos' %}active{% endif %}">Listado</a>
+                    <a href="{% url 'admin_productos' %}">Gestión Rápida</a>
+                    <a href="/panel/articulos/precios/">Lista de Precios</a>
+                    <a href="/panel/articulos/ajustar/rubro/">Ajuste de Precios por Rubro</a>
+                    <a href="/panel/articulos/ajustar/marca/">Ajuste de Precios por Marca</a>
+                    <a href="{% url 'recibir_stock' %}">Incorporar Artículos por Código de Barras</a>
+                    <a href="/panel/articulos/ventas/">Resumen de Ventas por Artículo</a>
+                    <a href="/panel/articulos/stock-critico/">Artículos en Stock Crítico</a>
+                    <a href="/panel/articulos/exportar/">Exportar Artículos en Excel</a>
+                    <a href="/panel/articulos/importar/">Importar Artículos desde Excel</a>
+                    <a href="{% url 'categorias' %}" class="{% if request.resolver_match.url_name == 'categorias' %}active{% endif %}">Categorías</a>
+                    <a href="{% url 'colores' %}" class="{% if request.resolver_match.url_name == 'colores' %}active{% endif %}">Colores</a>
+                    <a href="{% url 'marcas' %}" class="{% if request.resolver_match.url_name == 'marcas' %}active{% endif %}">Marcas</a>
+                    <a href="{% url 'talles' %}" class="{% if request.resolver_match.url_name == 'talles' %}active{% endif %}">Talles</a>
+                    <a href="{% url 'cortes_calces' %}" class="{% if request.resolver_match.url_name == 'cortes_calces' %}active{% endif %}">Corte y calce</a>
+                    <a href="{% url 'tipos' %}" class="{% if request.resolver_match.url_name == 'tipos' %}active{% endif %}">Tipos de tela</a>
+                    <a href="{% url 'imprimir_etiquetas' %}" class="{% if request.resolver_match.url_name == 'imprimir_etiquetas' %}active{% endif %}"><i class="fas fa-barcode me-2"></i> Etiquetas 50x25</a>
+                    <a href="{% url 'cupones_panel' %}" class="{% if request.resolver_match.url_name == 'cupones_panel' %}active{% endif %}"><i class="fas fa-ticket-alt me-2"></i> Cupones</a>
+                </div>
+            </div>
+
+            <!-- Ventas -->
+            <div class="menu-group">
+                <a href="javascript:void(0)" class="main-link toggle-btn" data-target="submenu-ventas">
+                    <i class="fas fa-shopping-cart me-2"></i> Ventas <i class="fas fa-chevron-down ms-auto float-end mt-1 small"></i>
+                </a>
+                <div class="submenu" id="submenu-ventas" style="display: none;">
+                    <a href="{% url 'pos_app' %}"><i class="fas fa-file-invoice me-2"></i> Emitir Factura</a>
+                    <a href="/panel/ventas/nota/NC/">Emitir Nota de Crédito</a>
+                    <a href="/panel/ventas/nota/ND/">Emitir Nota de Débito</a>
+                    <a href="/panel/ventas/presupuestos/">Emitir Presupuesto</a>
+                    <a href="/panel/ventas/prefacturas/">Panel de Prefacturas</a>
+                    <a href="{% url 'ventas_panel' %}" class="{% if request.resolver_match.url_name == 'ventas_panel' %}active{% endif %}"><i class="fas fa-file-invoice me-2"></i> Resumen de Comprobantes</a>
+                    <a href="/panel/ventas/caja/"><i class="fas fa-dollar-sign me-2"></i> Control de Caja</a>
+                    <a href="/panel/ventas/caja/ingresos/"><i class="fas fa-dollar-sign me-2"></i> Resumen de Ingresos (caja)</a>
+                    <a href="/panel/ventas/presupuestos/">Resumen de Presupuestos</a>
+                    <a href="{% url 'pedidos_panel' %}" class="{% if request.resolver_match.url_name == 'pedidos_panel' %}active{% endif %}"><i class="fas fa-list-ul me-2"></i> Gestión Pedidos</a>
+                    <a href="/panel/ventas/preventa/"><i class="fas fa-truck me-2"></i> Gestión Preventa</a>
+                    <a href="/panel/ventas/reparto/"><i class="fas fa-truck me-2"></i> Agrupar para Reparto</a>
+                    <a href="/panel/ventas/exportar/">Exportar Comprobantes</a>
+                    <a href="{% url 'pos_app' %}">Facturador Móvil</a>
+                    <a href="/panel/ventas/importar/"><i class="fas fa-truck me-2"></i> Importar Comprobantes</a>
+                    <a href="/panel/ventas/mercado-pago/"><i class="fas fa-truck me-2"></i> Operaciones Mercadopago</a>
+                </div>
+            </div>
+
+            <!-- Compras -->
+            <div class="menu-group">
+                <a href="javascript:void(0)" class="main-link toggle-btn" data-target="submenu-compras">
+                    <i class="fas fa-truck me-2"></i> Compras <i class="fas fa-chevron-down ms-auto float-end mt-1 small"></i>
+                </a>
+                <div class="submenu" id="submenu-compras" style="display: none;">
+                    <a href="{% url 'proveedores_panel' %}"><i class="fas fa-truck me-2"></i> Proveedores Habituales</a>
+                    <a href="/panel/compras/documentos/COMPROBANTE/">Registrar Comprobantes de Compra</a>
+                    <a href="/panel/compras/articulos/">Registrar Compra de Artículos</a>
+                    <a href="/panel/compras/documentos/GASTO/">Registrar Comprobantes de Gastos</a>
+                    <a href="/panel/compras/resumen/">Resumen de Comprobantes de Compra</a>
+                    <a href="/panel/compras/saldos/">Listado de Saldos Proveedores</a>
+                    <a href="/panel/compras/exportar/">Exportar Comprobantes de Compra</a>
                 </div>
             </div>
 

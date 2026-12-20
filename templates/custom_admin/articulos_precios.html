@@ -1,0 +1,53 @@
+{% extends 'custom_admin/base.html' %}
+{% block title %}Lista de Precios - Carlo Magno{% endblock %}
+{% block content %}
+<div class="container-fluid py-4">
+  <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-4">
+    <h2 class="mb-0"><i class="fas fa-tags me-2"></i>Lista de Precios</h2>
+    <a class="btn btn-success" href="{% url 'articulos_exportar' %}">
+      <i class="fas fa-file-excel me-1"></i>Exportar Excel
+    </a>
+  </div>
+  <form method="get" class="row g-2 mb-3">
+    <div class="col-lg-4"><input class="form-control" name="q" value="{{ busqueda }}" placeholder="Código o artículo"></div>
+    <div class="col-lg-3">
+      <select class="form-select" name="categoria">
+        <option value="">Todos los rubros</option>
+        {% for categoria in categorias %}<option value="{{ categoria.pk }}" {% if categoria_id == categoria.pk|stringformat:"s" %}selected{% endif %}>{{ categoria }}</option>{% endfor %}
+      </select>
+    </div>
+    <div class="col-lg-3">
+      <select class="form-select" name="marca">
+        <option value="">Todas las marcas</option>
+        {% for marca in marcas %}<option value="{{ marca.pk }}" {% if marca_id == marca.pk|stringformat:"s" %}selected{% endif %}>{{ marca.nombre }}</option>{% endfor %}
+      </select>
+    </div>
+    <div class="col-auto"><button class="btn btn-primary">Filtrar</button></div>
+  </form>
+  <div class="card">
+    <div class="table-responsive">
+      <table class="table table-hover align-middle mb-0">
+        <thead><tr><th>Código</th><th>Artículo</th><th>Rubro</th><th>Marca</th><th class="text-end">Precio</th></tr></thead>
+        <tbody>
+          {% for producto in pagina %}
+          <tr>
+            <td>{{ producto.codigo|default:"-" }}</td><td>{{ producto.nombre }}</td>
+            <td>{{ producto.categoria|default:"-" }}</td><td>{{ producto.marca|default:"-" }}</td>
+            <td class="text-end">${{ producto.precio|floatformat:2 }}</td>
+          </tr>
+          {% empty %}<tr><td colspan="5" class="text-center text-muted py-4">No hay artículos para mostrar.</td></tr>{% endfor %}
+        </tbody>
+      </table>
+    </div>
+  </div>
+  {% if pagina.has_other_pages %}
+  <nav class="mt-3" aria-label="Paginación">
+    <ul class="pagination">
+      {% if pagina.has_previous %}<li class="page-item"><a class="page-link" href="?q={{ busqueda|urlencode }}&categoria={{ categoria_id }}&marca={{ marca_id }}&page={{ pagina.previous_page_number }}">Anterior</a></li>{% endif %}
+      <li class="page-item disabled"><span class="page-link">Página {{ pagina.number }} de {{ pagina.paginator.num_pages }}</span></li>
+      {% if pagina.has_next %}<li class="page-item"><a class="page-link" href="?q={{ busqueda|urlencode }}&categoria={{ categoria_id }}&marca={{ marca_id }}&page={{ pagina.next_page_number }}">Siguiente</a></li>{% endif %}
+    </ul>
+  </nav>
+  {% endif %}
+</div>
+{% endblock %}

@@ -88,6 +88,32 @@ urlpatterns = [
     path('panel/productos/<int:pk>/detalle/', admin_views.detalle_producto, name='detalle_producto'),
     path('panel/productos/<int:pk>/eliminar/', admin_views.eliminar_producto, name='eliminar_producto'),
     path('panel/productos/<int:pk>/toggle-status/', admin_views.toggle_producto_status, name='toggle_producto_status'),
+    path('panel/articulos/precios/', admin_views.articulos_precios, name='articulos_precios'),
+    path(
+        'panel/articulos/ajustar/<str:filtro>/',
+        admin_views.articulos_ajustar_precios,
+        name='articulos_ajustar_precios',
+    ),
+    path(
+        'panel/articulos/ventas/',
+        admin_views.articulos_ventas_resumen,
+        name='articulos_ventas_resumen',
+    ),
+    path(
+        'panel/articulos/stock-critico/',
+        admin_views.articulos_stock_critico,
+        name='articulos_stock_critico',
+    ),
+    path(
+        'panel/articulos/exportar/',
+        admin_views.articulos_exportar,
+        name='articulos_exportar',
+    ),
+    path(
+        'panel/articulos/importar/',
+        admin_views.articulos_importar,
+        name='articulos_importar',
+    ),
     
     # Categorías
     path('panel/categorias/', admin_views.categorias, name='categorias'),
@@ -100,6 +126,55 @@ urlpatterns = [
     path('panel/ventas/', admin_views.ventas_panel, name='ventas_panel'),
     path('panel/pedidos/', admin_views.pedidos_panel, name='pedidos_panel'),
     path('panel/cupones/', admin_views.cupones_panel, name='cupones_panel'),
+    path('panel/ventas/caja/', admin_views.ventas_caja, name='ventas_control_caja'),
+    path(
+        'panel/ventas/caja/ingresos/',
+        admin_views.ventas_caja,
+        {'solo_ingresos': True},
+        name='ventas_ingresos',
+    ),
+    path('panel/ventas/prefacturas/', admin_views.ventas_prefacturas, name='ventas_prefacturas'),
+    path('panel/ventas/presupuestos/', admin_views.ventas_presupuestos, name='ventas_presupuestos'),
+    path('panel/ventas/preventa/', admin_views.ventas_preventa, name='ventas_preventa'),
+    path(
+        'panel/ventas/reparto/',
+        admin_views.ventas_reparto,
+        name='ventas_reparto',
+    ),
+    path(
+        'panel/ventas/reparto/exportar/',
+        admin_views.ventas_reparto_exportar,
+        name='ventas_reparto_exportar',
+    ),
+    path(
+        'panel/ventas/nota/<str:tipo>/',
+        admin_views.ventas_emitir_nota,
+        name='ventas_emitir_nota',
+    ),
+    path('panel/ventas/exportar/', admin_views.ventas_exportar, name='ventas_exportar'),
+    path('panel/ventas/importar/', admin_views.ventas_importar, name='ventas_importar'),
+    path(
+        'panel/ventas/mercado-pago/',
+        admin_views.mercadopago_operaciones,
+        name='mercadopago_operaciones',
+    ),
+
+    # Compras
+    path(
+        'panel/compras/documentos/',
+        admin_views.compras_documentos,
+        {'tipo': 'COMPROBANTE'},
+        name='compras_documentos',
+    ),
+    path(
+        'panel/compras/documentos/<str:tipo>/',
+        admin_views.compras_documentos,
+        name='compras_documentos_tipo',
+    ),
+    path('panel/compras/articulos/', admin_views.compras_articulos, name='compras_articulos'),
+    path('panel/compras/resumen/', admin_views.compras_resumen, name='compras_resumen'),
+    path('panel/compras/saldos/', admin_views.compras_saldos, name='compras_saldos'),
+    path('panel/compras/exportar/', admin_views.compras_exportar, name='compras_exportar'),
     
     # Colores
     path('panel/colores/', admin_views.colores, name='colores'),
@@ -135,6 +210,9 @@ urlpatterns = [
 
     # Clientes
     path('panel/clientes/', admin_views.clientes, name='clientes'),
+    path('panel/clientes/saldos/', admin_views.clientes_saldos, name='clientes_saldos'),
+    path('panel/clientes/importar/', admin_views.clientes_importar, name='clientes_importar'),
+    path('panel/clientes/exportar/', admin_views.clientes_exportar, name='clientes_exportar'),
     path('panel/proveedores/', admin_views.proveedores_panel, name='proveedores_panel'),
     path('panel/vendedores-tarjetas/', admin_views.vendedores_tarjetas_panel, name='vendedores_tarjetas_panel'),
     path('panel/caja-promos/', admin_views.caja_promos_panel, name='caja_promos_panel'),

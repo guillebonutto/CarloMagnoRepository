@@ -1,5 +1,6 @@
 import json
 import re
+from io import BytesIO
 from datetime import datetime, timezone as dt_timezone
 from decimal import Decimal
 from importlib import import_module
@@ -9,11 +10,13 @@ from unittest.mock import patch
 from django.apps import apps as django_apps
 from django.contrib.auth import get_user_model
 from django.core import mail
+from django.core.files.uploadedfile import SimpleUploadedFile
 from django.core.cache import cache
 from django.db import connections
 from django.test import TestCase, override_settings
 from django.urls import reverse
 from django.utils import timezone
+from openpyxl import Workbook, load_workbook
 
 from productos.forms import ProductoForm
 from productos.cache_keys import PRODUCT_FORM_CHOICES_CACHE_KEY
@@ -23,6 +26,8 @@ from productos.models import (
     Cliente,
     Color,
     CorteCalce,
+    DocumentoProveedor,
+    DocumentoProveedorItem,
     Estilo,
     Marca,
     MovimientoCaja,
@@ -36,6 +41,7 @@ from productos.models import (
     Talle,
     Tipo,
     Venta,
+    VentaItem,
     VentaPago,
     Vendedor,
 )
@@ -2162,4 +2168,360 @@ class PanelDashboardMetricsTests(TestCase):
         self.assertEqual(actual[2], 150.0)
         self.assertEqual(anterior[2], 25.0)
         self.assertEqual(actual[3], 0.0)
+
+    def test_dashboard_low_stock_counts_products_by_combined_variant_stock(self):
+        baseline = self.client.get(reverse('dashboard')).context['low_stock']
+        colors = [
+            Color.objects.create(nombre=f'Dashboard stock color {index}')
+            for index in range(3)
+        ]
+        talle = Talle.objects.create(
+            nombre='Dashboard stock talle',
+            abbreviation='DST',
+        )
+        five_units_across_variants = Producto.objects.create(
+            codigo='DASHBOARD-STOCK-005',
+            nombre='Cinco unidades en varias variantes',
+            descripcion='No debe contarse como stock bajo.',
+            precio=Decimal('100.00'),
+        )
+        ProductoStock.objects.create(
+            producto=five_units_across_variants,
+            color=colors[0],
+            talle=talle,
+            stock=2,
+        )
+        ProductoStock.objects.create(
+            producto=five_units_across_variants,
+            color=colors[1],
+            talle=talle,
+            stock=3,
+        )
+        four_units = Producto.objects.create(
+            codigo='DASHBOARD-STOCK-004',
+            nombre='Cuatro unidades',
+            descripcion='Debe contarse como stock bajo.',
+            precio=Decimal('100.00'),
+        )
+        ProductoStock.objects.create(
+            producto=four_units,
+            color=colors[2],
+            talle=talle,
+            stock=4,
+        )
+
+        response = self.client.get(reverse('dashboard'))
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.context['low_stock'], baseline + 1)
+
+
+class ClientMenuWorkflowTests(TestCase):
+    def setUp(self):
+        self.admin = get_user_model().objects.create_user(
+            username='client-menu-admin',
+            password='Test-Password-739!',
+            is_staff=True,
+        )
+        self.client.force_login(self.admin)
+        self.cliente = Cliente.objects.create(
+            nombre='Ana',
+            apellidos='Prueba',
+            email='ana-prueba@example.com',
+        )
+
+    def test_client_balance_and_payment_update_ledger(self):
+        MovimientoCuentaCorriente.objects.create(
+            cliente=self.cliente,
+            tipo='CARGO',
+            concepto='Venta a cuenta',
+            monto=Decimal('100.00'),
+        )
+        MovimientoCuentaCorriente.objects.create(
+            cliente=self.cliente,
+            tipo='PAGO',
+            concepto='Pago anterior',
+            monto=Decimal('20.00'),
+        )
+
+        response = self.client.get(reverse('clientes_saldos'))
+
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, '80,00')
+
+        response = self.client.post(reverse('clientes_saldos'), {
+            'cliente_id': self.cliente.pk,
+            'monto': '30.00',
+            'concepto': 'Pago parcial',
+        })
+
+        self.assertRedirects(response, reverse('clientes_saldos'))
+        payment = MovimientoCuentaCorriente.objects.get(concepto='Pago parcial')
+        self.assertEqual(payment.tipo, 'PAGO')
+        self.assertEqual(payment.monto, Decimal('30.00'))
+
+    def test_client_payment_cannot_exceed_open_balance(self):
+        MovimientoCuentaCorriente.objects.create(
+            cliente=self.cliente,
+            tipo='CARGO',
+            concepto='Venta a cuenta',
+            monto=Decimal('10.00'),
+        )
+
+        self.client.post(reverse('clientes_saldos'), {
+            'cliente_id': self.cliente.pk,
+            'monto': '10.01',
+        })
+
+        self.assertFalse(
+            MovimientoCuentaCorriente.objects.filter(
+                cliente=self.cliente,
+                tipo='PAGO',
+            ).exists()
+        )
+
+    def test_client_xlsx_import_and_export(self):
+        workbook = Workbook()
+        sheet = workbook.active
+        sheet.append(['nombre', 'apellidos', 'email', 'activado'])
+        sheet.append(['Lucía', 'Excel', 'lucia-excel@example.com', True])
+        content = BytesIO()
+        workbook.save(content)
+        upload = SimpleUploadedFile(
+            'clientes.xlsx',
+            content.getvalue(),
+            content_type=(
+                'application/vnd.openxmlformats-officedocument.'
+                'spreadsheetml.sheet'
+            ),
+        )
+
+        response = self.client.post(
+            reverse('clientes_importar'),
+            {'archivo': upload},
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertTrue(
+            Cliente.objects.filter(email='lucia-excel@example.com').exists()
+        )
+
+        export = self.client.get(reverse('clientes_exportar'))
+
+        self.assertEqual(export.status_code, 200)
+        exported = load_workbook(BytesIO(export.content), read_only=True)
+        self.assertEqual(
+            next(exported.active.iter_rows(values_only=True))[0:3],
+            ('nombre', 'apellidos', 'email'),
+        )
+        exported.close()
+
+
+class ArticleMenuWorkflowTests(TestCase):
+    def setUp(self):
+        self.admin = get_user_model().objects.create_user(
+            username='article-menu-admin',
+            password='Test-Password-739!',
+            is_staff=True,
+        )
+        self.client.force_login(self.admin)
+        self.category = Categoria.objects.create(nombre='Rubro de prueba')
+        self.product = Producto.objects.create(
+            codigo='ARTICLE-MENU-001',
+            nombre='Artículo de prueba',
+            descripcion='Descripción de prueba',
+            precio=Decimal('100.00'),
+            categoria=self.category,
+        )
+
+    def test_price_adjustment_requires_confirmation_and_updates_only_matching_products(self):
+        otro_rubro = Categoria.objects.create(nombre='Otro rubro')
+        otro = Producto.objects.create(
+            codigo='ARTICLE-MENU-002',
+            nombre='Otro artículo',
+            descripcion='No debe cambiar',
+            precio=Decimal('50.00'),
+            categoria=otro_rubro,
+        )
+
+        response = self.client.post(
+            reverse('articulos_ajustar_precios', args=['rubro']),
+            {
+                'opcion_id': self.category.pk,
+                'porcentaje': '10',
+                'confirmar': '1',
+            },
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.product.refresh_from_db()
+        otro.refresh_from_db()
+        self.assertEqual(self.product.precio, Decimal('110.00'))
+        self.assertEqual(otro.precio, Decimal('50.00'))
+
+    def test_critical_stock_uses_configurable_threshold(self):
+        color = Color.objects.create(nombre='Color stock crítico')
+        talle = Talle.objects.create(
+            nombre='Talle stock crítico',
+            abbreviation='TSC',
+        )
+        ProductoStock.objects.create(
+            producto=self.product,
+            color=color,
+            talle=talle,
+            stock=2,
+        )
+
+        response = self.client.get(
+            reverse('articulos_stock_critico'),
+            {'umbral': '2'},
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, self.product.codigo)
+        self.assertEqual(
+            response.context['productos'].get(pk=self.product.pk).stock_actual,
+            2,
+        )
+
+    def test_stock_management_shows_filtered_total_units_and_variant_count(self):
+        baseline = self.client.get(reverse('stock'))
+        initial_units = baseline.context['total_stock_units']
+        initial_variants = baseline.context['total_stock_items']
+        color_one = Color.objects.create(nombre='Total unidades color uno')
+        color_two = Color.objects.create(nombre='Total unidades color dos')
+        talle = Talle.objects.create(
+            nombre='Total unidades talle',
+            abbreviation='TUT',
+        )
+        ProductoStock.objects.create(
+            producto=self.product,
+            color=color_one,
+            talle=talle,
+            stock=2,
+        )
+        ProductoStock.objects.create(
+            producto=self.product,
+            color=color_two,
+            talle=talle,
+            stock=3,
+        )
+
+        response = self.client.get(reverse('stock'))
+        filtered_response = self.client.get(
+            reverse('stock'),
+            {'buscar': self.product.codigo},
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.context['total_stock_units'], initial_units + 5)
+        self.assertEqual(response.context['total_stock_items'], initial_variants + 2)
+        self.assertEqual(filtered_response.context['total_stock_units'], 5)
+        self.assertContains(response, 'unidades totales')
+
+    def test_article_sales_summary_aggregates_completed_sales(self):
+        sale = Venta.objects.create(
+            numero='ARTICLE-SALE-001',
+            tipo_comprobante='TICKET',
+            estado='COBRADA',
+            total=Decimal('200.00'),
+        )
+        VentaItem.objects.create(
+            venta=sale,
+            producto=self.product,
+            cantidad=2,
+            precio_unitario=Decimal('100.00'),
+            subtotal=Decimal('200.00'),
+        )
+
+        response = self.client.get(reverse('articulos_ventas_resumen'))
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.context['resumen'][0]['unidades'], 2)
+        self.assertEqual(response.context['resumen'][0]['total'], Decimal('200.00'))
+
+    def test_article_xlsx_import_creates_catalog_item(self):
+        workbook = Workbook()
+        sheet = workbook.active
+        sheet.append(['codigo', 'nombre', 'descripcion', 'precio'])
+        sheet.append([
+            'ARTICLE-IMPORT-001',
+            'Artículo importado',
+            'Descripción importada',
+            125.5,
+        ])
+        content = BytesIO()
+        workbook.save(content)
+        upload = SimpleUploadedFile(
+            'articulos.xlsx',
+            content.getvalue(),
+            content_type=(
+                'application/vnd.openxmlformats-officedocument.'
+                'spreadsheetml.sheet'
+            ),
+        )
+
+        response = self.client.post(
+            reverse('articulos_importar'),
+            {'archivo': upload},
+        )
+
+        self.assertEqual(response.status_code, 200)
+        producto = Producto.objects.get(codigo='ARTICLE-IMPORT-001')
+        self.assertEqual(producto.precio, Decimal('125.50'))
+
+
+class PurchaseMenuWorkflowTests(TestCase):
+    def setUp(self):
+        self.admin = get_user_model().objects.create_user(
+            username='purchase-menu-admin',
+            password='Test-Password-739!',
+            is_staff=True,
+        )
+        self.client.force_login(self.admin)
+        self.proveedor = Proveedor.objects.create(nombre='Proveedor prueba')
+        self.producto = Producto.objects.create(
+            codigo='PURCHASE-001',
+            nombre='Producto compra',
+            descripcion='Producto para compra',
+            precio='200.00',
+        )
+        self.color = Color.objects.create(nombre='Color compra')
+        self.talle = Talle.objects.create(
+            nombre='Talle compra',
+            abbreviation='TC',
+        )
+
+    def test_purchase_record_updates_stock_cost_and_supplier_ledger(self):
+        response = self.client.post(reverse('compras_articulos'), {
+            'proveedor_id': self.proveedor.pk,
+            'numero': 'COMPRA-001',
+            'fecha': '2026-12-18',
+            'vencimiento': '2027-01-18',
+            'producto_id': self.producto.pk,
+            'color_id': self.color.pk,
+            'talle_id': self.talle.pk,
+            'cantidad': '3',
+            'costo': '80.00',
+        })
+
+        self.assertRedirects(response, reverse('compras_articulos'))
+        documento = DocumentoProveedor.objects.get(numero='COMPRA-001')
+        self.assertEqual(documento.total, Decimal('240.00'))
+        self.assertEqual(
+            DocumentoProveedorItem.objects.get(documento=documento).cantidad,
+            3,
+        )
+        stock = ProductoStock.objects.get(
+            producto=self.producto,
+            color=self.color,
+            talle=self.talle,
+        )
+        self.assertEqual(stock.stock, 3)
+        self.producto.refresh_from_db()
+        self.assertEqual(self.producto.costo_actual, Decimal('80.00'))
+        self.assertEqual(
+            MovimientoProveedor.objects.get(proveedor=self.proveedor).tipo,
+            'CARGO',
+        )
 

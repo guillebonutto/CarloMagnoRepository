@@ -214,7 +214,13 @@
                             <h5 class="section-title"><i class="fas fa-credit-card"></i> Selección de Pago</h5>
                         </div>
                         <div class="checkout-body">
+                            {% if not MERCADO_PAGO_CONFIGURADO %}
+                            <div class="alert alert-warning" role="alert">
+                                Mercado Pago no está configurado. Contactá al comercio para completar el pago.
+                            </div>
+                            {% endif %}
                             <!-- Opción 1: Tarjetas -->
+                            {% if MERCADO_PAGO_CONFIGURADO %}
                             <label class="payment-option" for="pay_cards">
                                 <input type="radio" name="payment_method" id="pay_cards" value="cards">
                                 <div class="payment-icon"><i class="fas fa-credit-card"></i></div>
@@ -262,6 +268,7 @@
                                 </div>
                                 <div class="payment-check"><i class="fas fa-check-circle"></i></div>
                             </label>
+                            {% endif %}
 
                             <!-- Opción 3: Transferencia -->
                             <label class="payment-option" for="pay_transfer">
@@ -347,12 +354,17 @@
 {% endblock %}
 
 {% block extra_js %}
+{% if MERCADO_PAGO_CONFIGURADO %}
 <script src="https://sdk.mercadopago.com/js/v2"></script>
+{% endif %}
 <script>
+    {% if MERCADO_PAGO_CONFIGURADO %}
     const mp = new MercadoPago("{{ MERCADO_PAGO_PUBLIC_KEY }}");
     const bricksBuilder = mp.bricks();
     let cardPaymentBrickController;
+    {% endif %}
 
+    {% if MERCADO_PAGO_CONFIGURADO %}
     const renderCardBrick = async (bricksBuilder) => {
         const settings = {
             initialization: {
@@ -401,6 +413,7 @@
         };
         cardPaymentBrickController = await bricksBuilder.create('cardPayment', 'cardPaymentBrick_container', settings);
     };
+    {% endif %}
 
     // Manejar el cambio de método de pago
     document.querySelectorAll('.payment-option').forEach(option => {
@@ -434,12 +447,14 @@
             const baseTotal = parseFloat("{{ total|unlocalize }}");
 
             if (method === 'cards') {
+                {% if MERCADO_PAGO_CONFIGURADO %}
                 cardContainer.style.display = 'block';
                 bankDetails.style.display = 'none';
                 discountRow.style.display = 'none';
                 finalTotalDisplay.textContent = `$${baseTotal.toFixed(2)}`;
                 mainBtn.classList.add('d-none');
                 if (!cardPaymentBrickController) renderCardBrick(bricksBuilder);
+                {% endif %}
             } else if (method === 'transfer') {
                 cardContainer.style.display = 'none';
                 bankDetails.style.display = 'block';
@@ -493,7 +508,12 @@
 
         if (paymentMethod === 'mercadopago') {
             try {
-                const response = await fetch("{% url 'iniciar_pago_mercadopago' %}");
+                const response = await fetch("{% url 'iniciar_pago_mercadopago' %}", {
+                    method: 'POST',
+                    headers: {
+                        'X-CSRFToken': '{{ csrf_token }}',
+                    },
+                });
                 const data = await response.json();
                 if (data.success && data.init_point) {
                     window.location.href = data.init_point;
@@ -509,8 +529,9 @@
             }
 
         } else if (paymentMethod === 'transfer') {
-            alert("Has seleccionado transferencia. Pronto recibirás un email con los datos de la cuenta.");
-            window.location.href = "{% url 'pago_exitoso' %}";
+            alert("La transferencia no se confirma automáticamente. El pedido se confirma una vez verificado el pago; conservá el carrito y contactá al comercio con el comprobante.");
+            btn.disabled = false;
+            btn.innerHTML = 'Finalizar y Pagar';
         }
     });
 

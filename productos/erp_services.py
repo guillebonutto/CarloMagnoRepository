@@ -26,6 +26,7 @@ def registrar_venta_pos(
     pagos=None,
     origen_stock='local',
     external_id=None,
+    external_payment_id=None,
     numero=None,
     fecha=None,
 ):
@@ -117,7 +118,16 @@ def registrar_venta_pos(
                 m_monto = Decimal(str(p_row.get('monto', 0)))
                 if m_monto <= 0:
                     continue
-                VentaPago.objects.create(venta=venta, medio_pago=m_pago, monto=m_monto)
+                VentaPago.objects.create(
+                    venta=venta,
+                    medio_pago=m_pago,
+                    monto=m_monto,
+                    external_payment_id=(
+                        str(external_payment_id or '')
+                        if m_pago in {'MP', 'QR', 'DEBITO', 'CREDITO'}
+                        else ''
+                    ),
+                )
                 if m_pago != 'CTA_CTE':
                     MovimientoCaja.objects.create(
                         tipo='INGRESO',

@@ -175,6 +175,7 @@ static std::vector<sqlite3_int64> g_auxSaleIds;
 static std::vector<std::string> g_auxExternalIds;
 static std::wstring g_auxMessage;
 static int g_auxKind = 0;
+static int g_auxClientId = 0;
 static int g_auxSelectedRow = -1;
 static std::wstring g_auxSearch;
 static std::wstring g_auxDateFrom;
@@ -185,6 +186,8 @@ static int g_moduleFormAction = 0;
 static std::wstring g_moduleFormValues[12];
 static std::wstring g_moduleFormError;
 static bool g_ventaActiva = false; // En 0 mi sistema inicia desactivada hasta presionar &NUEVA
+static bool g_ventaMorocho = false;
+static std::string g_tipoAntesMorocho;
 static bool g_inventoryOpen = false;
 static int g_inventorySelected = 0, g_inventoryScroll = 0;
 static std::wstring g_inventoryMessage, g_inventorySearch;
@@ -229,6 +232,7 @@ static int g_selectedProviderId = 0;
 static int g_selectedAdminClientId = 0;
 static int g_moduleOrderProviderId = 0;
 static std::unordered_map<HWND, int> g_moduleWindowTabs;
+static std::unordered_map<HWND, bool> g_moduleWindowMorocho;
 static std::wstring g_toastText;
 static int g_toastKind = 0;
 static ULONGLONG g_toastUntil = 0;
@@ -236,8 +240,9 @@ static ULONGLONG g_toastUntil = 0;
 static void PushState();
 static void Notify(const std::string& text, const char* kind = "");
 static void RefreshData();
+static void UiStartSale(bool morocho);
 static void IntentarSincronizar(bool silencioso);
-static void OpenModuleWindow(int tab);
+static void OpenModuleWindow(int tab, bool morocho = false);
 static LRESULT CALLBACK ModuleWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp);
 
 /* ==================== Utilidades ==================== */
@@ -649,7 +654,14 @@ static void RefreshAuxiliaryData() {
         "GROUP BY p.id ORDER BY SUM(i.subtotal) DESC LIMIT 300;",
         "SELECT strftime('%Y-%m', fecha), tipo, COUNT(*), SUM(monto), 0, 0, 0, '' "
         "FROM productos_movimientocaja WHERE date(fecha) BETWEEN date(?) AND date(?) "
-        "GROUP BY strftime('%Y-%m', fecha), tipo ORDER BY 1 DESC, tipo;"
+        "GROUP BY strftime('%Y-%m', fecha), tipo ORDER BY 1 DESC, tipo;",
+        "SELECT COALESCE(c.apellidos,'') || ', ' || COALESCE(c.nombre,''), v.fecha, v.numero, "
+        "COALESCE(p.codigo,''), p.nombre, i.cantidad, i.subtotal, i.id, v.id, COALESCE(v.external_id,'') "
+        "FROM productos_ventaitem i JOIN productos_venta v ON v.id=i.venta_id "
+        "JOIN productos_cliente c ON c.id=v.cliente_id "
+        "JOIN productos_producto p ON p.id=i.producto_id "
+        "WHERE v.cliente_id=? AND v.estado='COBRADA' AND v.tipo_comprobante!='PRESUPUESTO' "
+        "ORDER BY v.id DESC, i.id DESC LIMIT 300;"
     };
     g_auxRows.clear();
     g_auxIds.clear();
@@ -672,6 +684,10 @@ static void RefreshAuxiliaryData() {
     }
     if (g_auxKind == 2 && !TableExists("productos_movimientoproveedor")) {
         g_auxMessage = L"La base local todavía no tiene el historial de movimientos de proveedores.";
+        return;
+    }
+    if (g_auxKind == 9 && g_auxClientId <= 0) {
+        g_auxMessage = L"Elegí un cliente con clic derecho para ver sus artículos adquiridos.";
         return;
     }
     if (g_auxKind < 0 || g_auxKind >= (int)(sizeof(queries) / sizeof(queries[0]))) {
@@ -699,6 +715,8 @@ static void RefreshAuxiliaryData() {
     } else if (g_auxKind == 6 || g_auxKind == 7) {
         BindText(st, 1, ToUtf8(g_auxDateFrom));
         BindText(st, 2, ToUtf8(g_auxDateTo));
+    } else if (g_auxKind == 9) {
+        sqlite3_bind_int(st, 1, g_auxClientId);
     }
     int rc = SQLITE_ROW;
     while ((rc = sqlite3_step(st)) == SQLITE_ROW) {
@@ -709,6 +727,7 @@ static void RefreshAuxiliaryData() {
                 (g_auxKind == 1 && (col == 3 || col == 4)) ||
                 (g_auxKind == 2 && (col == 4 || col == 5)) ||
                 (g_auxKind == 3 && col == 3) ||
+                (g_auxKind == 9 && col == 6) ||
                 (g_auxKind == 6 && col == 3) ||
                 (g_auxKind == 7 && col == 3);
             row.push_back(money ? FormatMoney(sqlite3_column_double(st, col))
@@ -1878,6 +1897,11 @@ static void Checkout(const std::string& estado) {
     g_descuento = 0;
     g_editRecibido = L"0";
     g_ventaActiva = false;
+    if (g_ventaMorocho) {
+        g_tipo = g_tipoAntesMorocho;
+        g_ventaMorocho = false;
+        g_tipoAntesMorocho.clear();
+    }
     RefreshData();
     PushState();
     Notify("Comprobante " + numero + " (" + estado + ") registrado · Total " + Money(total), "");
@@ -2731,7 +2755,9 @@ static void UiDrawPosModern(HDC dc, RECT area) {
     UiText(dc, UiR(hot.right - 330, hot.top + 4, hot.right - 100, hot.top + 32),
            L"Tipo: " + ToWide(g_tipo.c_str()) + L" · " + UiNextNumber(), g_fSmall, CLR_GOLD,
            DT_RIGHT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
-    UiButton(dc, UiR(hot.right - 92, hot.top + 6, hot.right - 6, hot.top + 30), L"Cambiar", 0, HIT_TIPO);
+    UiButton(dc, UiR(hot.right - 92, hot.top + 6, hot.right - 6, hot.top + 30),
+             g_ventaMorocho ? L"Modo R" : L"Cambiar", 0,
+             g_ventaMorocho ? HIT_NONE : HIT_TIPO);
 
     int y = hot.bottom + 10;
     int rightW = std::max(330, (int)(area.right - area.left) / 4);
@@ -2870,9 +2896,54 @@ static void UiPosActionButton(HDC dc, RECT rc, const std::wstring& label, int ki
     if (enabled && hitId != HIT_NONE) UiAddHit(hitId, 0, rc);
 }
 
+static void UiPosToolbarButton(HDC dc, RECT rc, const std::wstring& label, int kind, int hitId,
+                               bool enabled, const wchar_t* asset = nullptr) {
+    COLORREF fill = POS_CARD, border = POS_BORDER, text = POS_TEXT, icon = POS_NAVY;
+    if (kind == 1) {
+        fill = POS_NAVY;
+        border = POS_NAVY;
+        text = RGB(255, 255, 255);
+        icon = RGB(255, 255, 255);
+    } else if (kind == 2) {
+        fill = RGB(251, 224, 228);
+        border = RGB(246, 202, 209);
+        text = RGB(178, 38, 56);
+        icon = text;
+    }
+    if (!enabled) {
+        fill = RGB(246, 247, 249);
+        border = POS_BORDER;
+        text = RGB(104, 113, 125);
+        icon = text;
+    }
+    UiRound(dc, rc, fill, border, 6);
+    int buttonHeight = rc.bottom - rc.top;
+    int iconSize = asset ? std::min(48, buttonHeight - 28) : std::min(36, buttonHeight - 34);
+    int iconLeft = (rc.left + rc.right - iconSize) / 2;
+    RECT iconRc = UiR(iconLeft, rc.top + 4, iconLeft + iconSize, rc.top + 4 + iconSize);
+    Gdiplus::Image* image = asset ? UiAsset(asset) : nullptr;
+    if (image && image->GetWidth() && image->GetHeight()) {
+        double scale = std::min((double)(iconRc.right - iconRc.left) / image->GetWidth(),
+                                (double)(iconRc.bottom - iconRc.top) / image->GetHeight());
+        int imageW = (int)(image->GetWidth() * scale);
+        int imageH = (int)(image->GetHeight() * scale);
+        Gdiplus::Graphics graphics(dc);
+        graphics.DrawImage(image,
+            (INT)(iconRc.left + (iconRc.right - iconRc.left - imageW) / 2),
+            (INT)(iconRc.top + (iconRc.bottom - iconRc.top - imageH) / 2), imageW, imageH);
+    } else {
+        UiPosGlyph(dc, iconRc, kind, icon);
+    }
+    HFONT labelFont = g_fUi;
+    UiText(dc, UiR(rc.left + 3, iconRc.bottom + 3, rc.right - 3, rc.bottom - 3), label,
+           labelFont, text,
+           DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
+    if (enabled && hitId != HIT_NONE) UiAddHit(hitId, 0, rc);
+}
+
 static void UiPosInput(HDC dc, RECT rc, const std::wstring& label, const std::wstring& value,
                        const std::wstring& placeholder, int hitId, bool enabled = false) {
-    UiText(dc, UiR(rc.left, rc.top - 17, rc.right, rc.top - 2), label, g_fSmall, POS_TEXT,
+    UiText(dc, UiR(rc.left, rc.top - 20, rc.right, rc.top - 2), label, g_fSmall, POS_TEXT,
            DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
     bool focused = enabled && g_focusEdit == hitId;
     UiRound(dc, rc, POS_CARD, focused ? RGB(62, 122, 184) : POS_BORDER, 4);
@@ -2885,156 +2956,298 @@ static void UiPosInput(HDC dc, RECT rc, const std::wstring& label, const std::ws
 
 static void UiDrawModernBilling(HDC dc, RECT area) {
     int width = area.right - area.left;
-    int height = area.bottom - area.top;
     UiFill(dc, area, POS_BG);
 
-    RECT header = UiR(area.left, area.top, area.right, area.top + 88);
+    const int margin = 12;
+    const int gap = 12;
+    int contentWidth = std::max(0, width - margin * 2 - gap * 2);
+    int leftWidth = contentWidth * 41 / 100;
+    int middleWidth = contentWidth * 18 / 100;
+    int rightWidth = contentWidth - leftWidth - middleWidth;
+    int leftX = area.left + margin;
+    int middleX = leftX + leftWidth + gap;
+    int rightX = middleX + middleWidth + gap;
+    int bodyBottom = area.bottom - 4;
+    RECT leftColumn = UiR(leftX, area.top, leftX + leftWidth, bodyBottom);
+    RECT middleColumn = UiR(middleX, area.top, middleX + middleWidth, bodyBottom);
+    RECT rightColumn = UiR(rightX, area.top, rightX + rightWidth, bodyBottom);
+
+    RECT header = UiR(area.left, area.top, area.right, area.top + 64);
     UiFill(dc, header, POS_CARD);
     UiLine(dc, header.left, header.bottom - 1, header.right, header.bottom - 1, POS_BORDER);
 
-    RECT logoBadge = UiR(area.left + 10, area.top + 10, area.left + 40, area.top + 40);
-    UiRound(dc, logoBadge, POS_NAVY, POS_NAVY, 6);
+    UiText(dc, UiR(area.left + 14, area.top + 4, area.left + 167, area.top + 31),
+           L"CARLO MAGNO", g_fUi, POS_NAVY,
+           DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+    UiText(dc, UiR(area.left + 14, area.top + 29, area.left + 167, area.top + 52),
+           L"Indumentaria", g_fSmall, POS_MUTED,
+           DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+    UiLine(dc, area.left + 178, area.top + 10, area.left + 178, area.top + 53, POS_BORDER);
+    UiText(dc, UiR(area.left + 196, area.top + 5, area.left + 330, area.top + 27),
+           L"FACTURACIÓN", g_fSmall, POS_MUTED,
+           DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+    UiText(dc, UiR(area.left + 196, area.top + 26, area.left + 380, area.top + 53),
+           L"Nueva Venta", g_fUi, POS_NAVY,
+           DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+
+    int toolbarTop = area.top + 78;
+    RECT billingBox = UiR(leftColumn.left, toolbarTop,
+                          leftColumn.right, toolbarTop + 94);
+    UiRound(dc, billingBox, POS_CARD, POS_BORDER, 7);
+    int buttonLeft = billingBox.left + 10;
+    int buttonGap = 6;
+    int buttonSpace = billingBox.right - 10 - buttonLeft - buttonGap * 2;
+    int newButtonWidth = buttonSpace * 40 / 100;
+    int otherButtonWidth = (buttonSpace - newButtonWidth) / 2;
+    int buttonTop = billingBox.top + 9;
+    int buttonBottom = billingBox.bottom - 9;
+    UiPosToolbarButton(dc, UiR(buttonLeft, buttonTop, buttonLeft + newButtonWidth, buttonBottom),
+                       L"NUEVA", 0, HIT_NUEVA, !g_ventaActiva, L"nueva.bmp");
+    buttonLeft += newButtonWidth + buttonGap;
+    UiPosToolbarButton(dc, UiR(buttonLeft, buttonTop, buttonLeft + otherButtonWidth, buttonBottom),
+                       L"ACEPTA", 1, HIT_COBRAR, g_ventaActiva && !g_cart.empty());
+    buttonLeft += otherButtonWidth + buttonGap;
+    UiPosToolbarButton(dc, UiR(buttonLeft, buttonTop, billingBox.right - 10, buttonBottom),
+                       L"CANCELA", 2, HIT_CLEAR, g_ventaActiva);
+
+    RECT logoFrame = UiR(middleColumn.left, toolbarTop,
+                         middleColumn.right, toolbarTop + 94);
+    UiRound(dc, logoFrame, RGB(248, 249, 251), POS_BORDER, 7);
     Gdiplus::Image* logo = UiAsset(L"logo.png");
     if (logo && logo->GetWidth() && logo->GetHeight()) {
+        RECT logoBox = UiR(logoFrame.left + 7, logoFrame.top + 7,
+                           logoFrame.right - 7, logoFrame.bottom - 7);
+        double scale = std::min((double)(logoBox.right - logoBox.left) / logo->GetWidth(),
+                                (double)(logoBox.bottom - logoBox.top) / logo->GetHeight());
+        int logoW = (int)(logo->GetWidth() * scale);
+        int logoH = (int)(logo->GetHeight() * scale);
         Gdiplus::Graphics graphics(dc);
-        graphics.DrawImage(logo, (INT)(logoBadge.left + 4), (INT)(logoBadge.top + 4), 22, 22);
+        graphics.DrawImage(logo,
+            (INT)(logoBox.left + (logoBox.right - logoBox.left - logoW) / 2),
+            (INT)(logoBox.top + (logoBox.bottom - logoBox.top - logoH) / 2), logoW, logoH);
     } else {
-        UiPosGlyph(dc, UiR(logoBadge.left + 5, logoBadge.top + 5,
-                           logoBadge.right - 5, logoBadge.bottom - 5), 1, RGB(255, 255, 255));
+        UiText(dc, logoFrame, L"CARLO MAGNO", g_fTitle, POS_NAVY,
+               DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
     }
-    UiText(dc, UiR(area.left + 48, area.top + 5, area.left + 172, area.top + 26),
-           L"Carlo Magno", g_fTitle, POS_TEXT);
-    UiRound(dc, UiR(area.left + 178, area.top + 10, area.left + 260, area.top + 29),
-            RGB(255, 240, 228), RGB(255, 240, 228), 9);
-    UiText(dc, UiR(area.left + 182, area.top + 10, area.left + 256, area.top + 29),
-           L"Facturación POS", g_fSmall, RGB(163, 91, 40),
-           DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
-    UiText(dc, UiR(area.left + 48, area.top + 25, area.left + 390, area.top + 43),
-           L"Gestión de comprobantes y ventas en mostrador", g_fSmall, POS_MUTED);
 
-    int metaLeft = std::max(area.left + 300, area.right - 468);
-    RECT meta = UiR(metaLeft, area.top + 10, area.right - 10, area.top + 39);
-    UiRound(dc, meta, RGB(247, 248, 250), POS_BORDER, 7);
-    std::wstring invoice = g_ventaActiva ? UiLegacyInvoiceNumber() : L"—";
-    UiText(dc, UiR(meta.left + 10, meta.top, meta.left + 183, meta.bottom),
-           L"▣  Comprobante: " + invoice, g_fSmall, POS_TEXT,
-           DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
-    UiLine(dc, meta.left + 187, meta.top + 5, meta.left + 187, meta.bottom - 5, POS_BORDER);
-    UiText(dc, UiR(meta.left + 195, meta.top, meta.left + 302, meta.bottom),
-           L"▣  Fecha: " + UiLegacyDate(), g_fSmall, POS_TEXT,
-           DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
-    UiLine(dc, meta.left + 306, meta.top + 5, meta.left + 306, meta.bottom - 5, POS_BORDER);
-    std::wstring sellerName = L"—";
-    for (const auto& seller : g_vendedores) {
-        if (seller.id == g_selectedVendedor) { sellerName = seller.nombre; break; }
+    struct PosModule { const wchar_t* label; const wchar_t* icon; int tab; };
+    const PosModule modules[] = {
+        { L"R. de Caja", L"caja.bmp", 5 }, { L"Pendiente", L"pendientes.bmp", 6 },
+        { L"Vendedores", L"vendedores.bmp", 7 }, { L"Proveedores", L"proveedores.bmp", 8 },
+        { L"Clientes", L"clientes.bmp", 3 }, { L"Tarjetas", L"tarjetas.bmp", 9 },
+        { L"Listados", L"listados.bmp", 10 }, { L"Promos", L"promos.bmp", 11 },
+        { L"Inventario", L"inventario.bmp", 2 }, { L"Mov. Inv.", L"movinv.bmp", 12 },
+        { L"Cierre Z", L"cierre_z.bmp", 13 }, { L"Facturas", L"facturas.bmp", 1 }
+    };
+    RECT modulesBox = UiR(rightColumn.left, toolbarTop,
+                         rightColumn.right, toolbarTop + 176);
+    UiRound(dc, modulesBox, POS_CARD, POS_BORDER, 7);
+    UiText(dc, UiR(modulesBox.left + 10, modulesBox.top + 1,
+                   modulesBox.right - 10, modulesBox.top + 24),
+           L"MÓDULOS", g_fSmall, POS_NAVY,
+           DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+    const int moduleGap = 5;
+    int moduleW = (modulesBox.right - modulesBox.left - 24 - moduleGap * 5) / 6;
+    int moduleTop = modulesBox.top + 25;
+    int moduleH = (modulesBox.bottom - moduleTop - 7 - moduleGap) / 2;
+    for (int i = 0; i < 12; ++i) {
+        int col = i % 6;
+        int row = i / 6;
+        int x = modulesBox.left + 12 + col * (moduleW + moduleGap);
+        int y = moduleTop + row * (moduleH + moduleGap);
+        RECT button = UiR(x, y, x + moduleW, y + moduleH);
+        UiRound(dc, button, RGB(248, 249, 251), POS_BORDER, 4);
+        Gdiplus::Image* icon = UiAsset(modules[i].icon);
+        if (icon && icon->GetWidth() && icon->GetHeight()) {
+            int iconSize = std::min(32, moduleH - 21);
+            Gdiplus::Graphics graphics(dc);
+            graphics.DrawImage(icon, (INT)(button.left + (moduleW - iconSize) / 2),
+                               (INT)(button.top + 2), iconSize, iconSize);
+        }
+        UiText(dc, UiR(button.left + 2, button.bottom - 19, button.right - 2, button.bottom - 1),
+               modules[i].label, g_fSmall, POS_TEXT,
+               DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
+        UiAddHit(HIT_NAV_BASE + modules[i].tab, 0, button);
     }
-    UiText(dc, UiR(meta.left + 314, meta.top, meta.right - 8, meta.bottom),
-           L"♙  Vendedor: " + sellerName, g_fSmall, POS_TEXT,
-           DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
 
-    RECT actionY = UiR(area.left + 10, area.top + 50, area.left + 402, area.top + 79);
-    int ax = actionY.left;
-    UiPosActionButton(dc, UiR(ax, actionY.top, ax + 72, actionY.bottom), L"Nueva", 0,
-                      HIT_NUEVA, !g_ventaActiva, L"nueva.bmp");
-    ax += 78;
-    UiPosActionButton(dc, UiR(ax, actionY.top, ax + 82, actionY.bottom), L"Cancela", 2,
-                      HIT_CLEAR, g_ventaActiva);
-    ax += 88;
-    UiPosActionButton(dc, UiR(ax, actionY.top, ax + 88, actionY.bottom), L"Acepta", 1,
-                      HIT_COBRAR, g_ventaActiva && !g_cart.empty());
-
-    const int margin = 10;
-    const int gap = 16;
-    int usable = std::max(400, width - margin * 2 - gap);
-    int leftWidth = usable * 67 / 100;
-    int rightWidth = usable - leftWidth;
-    int bodyTop = area.top + 104;
-    int bodyBottom = area.bottom - std::max(72, height / 8);
-    if (bodyBottom < bodyTop + 360) bodyBottom = bodyTop + 360;
-    RECT leftColumn = UiR(area.left + margin, bodyTop, area.left + margin + leftWidth, bodyBottom);
-    RECT rightColumn = UiR(leftColumn.right + gap, bodyTop, leftColumn.right + gap + rightWidth, bodyBottom);
-    int bodyHeight = bodyBottom - bodyTop;
-
-    int clientHeight = std::max(150, std::min(166, bodyHeight * 30 / 100));
-    RECT clientBox = UiR(leftColumn.left, leftColumn.top, leftColumn.right,
-                         leftColumn.top + clientHeight);
+    int clientTop = toolbarTop + 106;
+    int clientHeight = 166;
+    RECT clientBox = UiR(leftColumn.left, clientTop, leftColumn.right,
+                         clientTop + clientHeight);
     UiRound(dc, clientBox, POS_CARD, POS_BORDER, 8);
     UiText(dc, UiR(clientBox.left + 14, clientBox.top + 2,
-                   clientBox.left + 155, clientBox.top + 32),
-           L"♙  Datos del Cliente", g_fUi, POS_NAVY,
+                   clientBox.right - 14, clientBox.top + 32),
+           L"Datos del Cliente", g_fLegacyBold, POS_NAVY,
            DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
-    RECT clientNo = UiR(clientBox.left + 160, clientBox.top + 8,
-                        clientBox.left + 207, clientBox.top + 26);
-    UiRound(dc, clientNo, POS_BLUE, POS_BLUE, 8);
-    UiText(dc, clientNo, g_clienteId > 0 ? L"N° " + std::to_wstring(g_clienteId) : L"N° 1",
-           g_fSmall, POS_NAVY, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
-
-    int ivaRight = clientBox.right - 12;
-    int badgeW = std::max(62, std::min(82, leftWidth / 8));
-    RECT finalBadge = UiR(ivaRight - badgeW, clientBox.top + 7, ivaRight, clientBox.top + 28);
-    RECT respBadge = UiR(finalBadge.left - badgeW - 4, finalBadge.top,
-                         finalBadge.left - 4, finalBadge.bottom);
-    UiText(dc, UiR(respBadge.left - 94, respBadge.top, respBadge.left - 6, respBadge.bottom),
-           L"Condición IVA:", g_fSmall, POS_TEXT,
-           DT_RIGHT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
-    UiRound(dc, respBadge, g_clienteId > 0 ? POS_BLUE : RGB(247, 248, 250), POS_BORDER, 4);
-    UiText(dc, respBadge, L"Resp. Inscripto", g_fSmall,
-           g_clienteId > 0 ? POS_NAVY : POS_MUTED,
-           DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
-    UiRound(dc, finalBadge, g_clienteId == 0 ? POS_NAVY : RGB(247, 248, 250),
-            g_clienteId == 0 ? POS_NAVY : POS_BORDER, 4);
-    UiText(dc, finalBadge, L"Cons. Final", g_fSmall,
-           g_clienteId == 0 ? RGB(255, 255, 255) : POS_MUTED,
-           DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
     UiLine(dc, clientBox.left + 12, clientBox.top + 35,
            clientBox.right - 12, clientBox.top + 35, POS_BORDER);
 
     const ClientRow* currentClient = nullptr;
     for (const auto& client : g_clients)
         if (client.id == g_clienteId) { currentClient = &client; break; }
-    std::wstring surname = g_ventaActiva ? g_legacyClientSearch : L"CONSUMIDOR FINAL";
-    std::wstring firstName, document;
-    if (currentClient) {
-        surname = currentClient->apellido;
-        firstName = currentClient->nombrePila;
-        document = currentClient->doc;
-    } else if (g_ventaActiva && surname.empty()) {
-        surname = L"CONSUMIDOR FINAL";
+    UiAddHit(HIT_ACTION_CLIENT, 0, clientBox);
+    int formLeft = clientBox.left + 6;
+    int formTop = clientBox.top + 42;
+    int formWidth = (clientBox.right - clientBox.left - 18) * 70 / 100;
+    int labelWidth = 62;
+    const int clientRowHeight = 23;
+    const int clientRowGap = 2;
+    const wchar_t* clientLabels[] = { L"Apellido", L"Nombre", L"Domicilio", L"Teléfono" };
+    std::wstring clientValues[] = {
+        currentClient ? currentClient->apellido : g_legacyClientSearch,
+        currentClient ? currentClient->nombrePila : L"",
+        L"",
+        L""
+    };
+    RECT surnameField{};
+    for (int i = 0; i < 4; ++i) {
+        int rowTop = formTop + i * (clientRowHeight + clientRowGap);
+        RECT label = UiR(formLeft, rowTop, formLeft + labelWidth, rowTop + clientRowHeight);
+        RECT value = UiR(formLeft + labelWidth, rowTop, formLeft + formWidth,
+                         rowTop + clientRowHeight);
+        UiFill(dc, label, RGB(228, 230, 233));
+        DrawEdge(dc, &label, EDGE_ETCHED, BF_RECT);
+        UiText(dc, UiR(label.left + 4, label.top, label.right - 3, label.bottom),
+               clientLabels[i], g_fInventoryBold, POS_TEXT,
+               DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
+        UiFill(dc, value, RGB(255, 253, 225));
+        DrawEdge(dc, &value, EDGE_SUNKEN, BF_RECT);
+        if (i == 0) surnameField = value;
+        std::wstring text = clientValues[i];
+        if (i == 0 && text.empty() && g_ventaActiva) text = L"Apellido o consumidor final";
+        UiText(dc, UiR(value.left + 4, value.top, value.right - 4, value.bottom),
+               text, g_fUi, text.empty() || (i == 0 && clientValues[i].empty()) ? POS_MUTED : POS_TEXT,
+               DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
     }
 
-    int fieldGap = 8;
-    int innerLeft = clientBox.left + 12;
-    int innerWidth = clientBox.right - clientBox.left - 24;
-    int colA = innerWidth * 50 / 100;
-    int colB = innerWidth * 26 / 100;
-    int colC = innerWidth - colA - colB - fieldGap * 2;
-    int row1Top = clientBox.top + 57;
-    int row2Top = clientBox.top + 105;
-    int fieldHeight = 26;
-    RECT surnameField = UiR(innerLeft, row1Top, innerLeft + colA, row1Top + fieldHeight);
-    UiPosInput(dc, surnameField, L"Apellido / Razón Social", surname,
-               L"Apellido o consumidor final", HIT_EDIT_LEGACY_CLIENT_SEARCH, g_ventaActiva);
-    RECT nameField = UiR(surnameField.right + fieldGap, row1Top,
-                         surnameField.right + fieldGap + colB, row1Top + fieldHeight);
-    UiPosInput(dc, nameField, L"Nombre", firstName, L"Nombre del cliente", HIT_NONE);
-    RECT docField = UiR(nameField.right + fieldGap, row1Top,
-                        nameField.right + fieldGap + colC, row1Top + fieldHeight);
-    UiPosInput(dc, docField, L"CUIT - DNI", document, L"00-00000000-0", HIT_NONE);
-    int addressWidth = innerWidth * 76 / 100;
-    RECT addressField = UiR(innerLeft, row2Top, innerLeft + addressWidth, row2Top + fieldHeight);
-    UiPosInput(dc, addressField, L"Domicilio", L"", L"Calle, número y localidad", HIT_NONE);
-    RECT phoneField = UiR(addressField.right + fieldGap, row2Top,
-                          clientBox.right - 12, row2Top + fieldHeight);
-    UiPosInput(dc, phoneField, L"Teléfono", L"", L"Ej. 11 4567-8900", HIT_NONE);
+    int documentLeft = formLeft + formWidth + 7;
+    bool showIvaCondition = g_ventaActiva && !g_ventaMorocho;
+    int documentLabelTop = showIvaCondition ? clientBox.top + 111 : clientBox.top + 74;
+    RECT documentLabel = UiR(documentLeft, documentLabelTop,
+                             clientBox.right - 6, documentLabelTop + 22);
+    RECT documentValue = UiR(documentLeft, documentLabel.bottom,
+                             clientBox.right - 6, documentLabel.bottom + 24);
+    if (showIvaCondition) {
+        RECT ivaHeader = UiR(documentLeft, formTop, clientBox.right - 6, formTop + 20);
+        UiFill(dc, ivaHeader, RGB(228, 230, 233));
+        DrawEdge(dc, &ivaHeader, EDGE_ETCHED, BF_RECT);
+        UiText(dc, ivaHeader, L"Condición IVA", g_fSmall, POS_TEXT,
+               DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
 
-    RECT invoiceBox = UiR(leftColumn.left, clientBox.bottom + 16,
-                          leftColumn.right, leftColumn.bottom);
+        RECT registeredRow = UiR(documentLeft, ivaHeader.bottom + 1,
+                                 clientBox.right - 6, ivaHeader.bottom + 22);
+        RECT finalRow = UiR(documentLeft, registeredRow.bottom,
+                            clientBox.right - 6, registeredRow.bottom + 21);
+        const int radioSize = 12;
+        int radioX = documentLeft + 8;
+        RECT registeredRadio = UiR(radioX, registeredRow.top + 4,
+                                   radioX + radioSize, registeredRow.top + 4 + radioSize);
+        RECT finalRadio = UiR(radioX, finalRow.top + 4,
+                              radioX + radioSize, finalRow.top + 4 + radioSize);
+        HBRUSH hollow = (HBRUSH)GetStockObject(HOLLOW_BRUSH);
+        HGDIOBJ oldBrush = SelectObject(dc, hollow);
+        HPEN radioPen = CreatePen(PS_SOLID, 1, POS_MUTED);
+        HGDIOBJ oldPen = SelectObject(dc, radioPen);
+        Ellipse(dc, registeredRadio.left, registeredRadio.top,
+                registeredRadio.right, registeredRadio.bottom);
+        SelectObject(dc, oldPen);
+        DeleteObject(radioPen);
+        bool consumerFinal = g_clienteId == 0;
+        radioPen = CreatePen(PS_SOLID, 1, consumerFinal ? POS_BLUE : POS_MUTED);
+        oldPen = SelectObject(dc, radioPen);
+        Ellipse(dc, finalRadio.left, finalRadio.top, finalRadio.right, finalRadio.bottom);
+        if (consumerFinal) {
+            HBRUSH selectedBrush = CreateSolidBrush(POS_BLUE);
+            HGDIOBJ previousBrush = SelectObject(dc, selectedBrush);
+            Ellipse(dc, finalRadio.left + 3, finalRadio.top + 3,
+                    finalRadio.right - 3, finalRadio.bottom - 3);
+            SelectObject(dc, previousBrush);
+            DeleteObject(selectedBrush);
+        }
+        SelectObject(dc, oldPen);
+        DeleteObject(radioPen);
+        SelectObject(dc, oldBrush);
+        UiText(dc, UiR(registeredRadio.right + 4, registeredRow.top,
+                       registeredRow.right - 2, registeredRow.bottom),
+               L"Resp. Inscripto", g_fSmall, POS_MUTED,
+               DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
+        UiText(dc, UiR(finalRadio.right + 4, finalRow.top,
+                       finalRow.right - 2, finalRow.bottom),
+               L"Cons. Final", g_fSmall, POS_TEXT,
+               DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
+    }
+    UiFill(dc, documentLabel, RGB(228, 230, 233));
+    DrawEdge(dc, &documentLabel, EDGE_ETCHED, BF_RECT);
+    UiText(dc, documentLabel, L"CUIT - DNI", g_fInventoryBold, POS_TEXT,
+           DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+    UiFill(dc, documentValue, RGB(255, 253, 225));
+    DrawEdge(dc, &documentValue, EDGE_SUNKEN, BF_RECT);
+    if (currentClient)
+        UiText(dc, UiR(documentValue.left + 4, documentValue.top,
+                       documentValue.right - 4, documentValue.bottom),
+               currentClient->doc, g_fSmall, POS_TEXT,
+               DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
+
+    if (g_ventaActiva) {
+        if (g_focusEdit == HIT_EDIT_LEGACY_CLIENT_SEARCH) {
+            HBRUSH focus = CreateSolidBrush(RGB(0, 120, 215));
+            FrameRect(dc, &surnameField, focus);
+            DeleteObject(focus);
+        }
+        UiAddHit(HIT_EDIT_LEGACY_CLIENT_SEARCH, 0, surnameField);
+    }
+
+    RECT sellerBox = UiR(middleColumn.left, clientTop, middleColumn.right,
+                         clientTop + clientHeight);
+    UiRound(dc, sellerBox, POS_CARD, POS_BORDER, 8);
+    UiText(dc, UiR(sellerBox.left + 10, sellerBox.top + 3,
+                   sellerBox.right - 10, sellerBox.top + 30),
+           L"Selector de Vendedor", g_fUi, POS_NAVY,
+           DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
+    RECT sellerHeader = UiR(sellerBox.left + 8, sellerBox.top + 34,
+                            sellerBox.right - 8, sellerBox.top + 58);
+    UiFill(dc, sellerHeader, RGB(239, 241, 245));
+    int sellerNumberWidth = 34;
+    UiText(dc, UiR(sellerHeader.left, sellerHeader.top,
+                   sellerHeader.left + sellerNumberWidth, sellerHeader.bottom),
+           L"N°", g_fSmall, POS_TEXT, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+    UiText(dc, UiR(sellerHeader.left + sellerNumberWidth, sellerHeader.top,
+                   sellerHeader.right, sellerHeader.bottom),
+           L"Vendedor", g_fSmall, POS_TEXT, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+    int sellerRowHeight = 24;
+    int visibleSellers = std::min(4, (int)g_vendedores.size());
+    for (int i = 0; i < visibleSellers; ++i) {
+        const auto& seller = g_vendedores[i];
+        int rowTop = sellerHeader.bottom + i * sellerRowHeight;
+        RECT row = UiR(sellerBox.left + 8, rowTop, sellerBox.right - 8,
+                       rowTop + sellerRowHeight);
+        bool selected = seller.id == g_selectedVendedor;
+        if (selected) UiFill(dc, row, POS_BLUE);
+        COLORREF rowText = selected ? RGB(255, 255, 255) : POS_TEXT;
+        UiText(dc, UiR(row.left, row.top, row.left + sellerNumberWidth, row.bottom),
+               std::to_wstring(i + 1), g_fSmall, rowText,
+               DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+        UiText(dc, UiR(row.left + sellerNumberWidth + 4, row.top,
+                       row.right - 4, row.bottom),
+               seller.nombre, g_fSmall, rowText,
+               DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
+        UiAddHit(HIT_SELLER_BASE + i, seller.id, row);
+        UiLine(dc, row.left + 3, row.bottom, row.right - 3, row.bottom, POS_BORDER);
+    }
+    if (g_vendedores.empty())
+        UiText(dc, UiR(sellerBox.left + 10, sellerHeader.bottom + 4,
+                       sellerBox.right - 10, sellerBox.bottom - 4),
+               L"Sin vendedores registrados", g_fSmall, POS_MUTED,
+               DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
+
+    RECT invoiceBox = UiR(leftColumn.left, clientBox.bottom + 12,
+                          middleColumn.right, leftColumn.bottom);
     UiRound(dc, invoiceBox, POS_CARD, POS_BORDER, 8);
     UiText(dc, UiR(invoiceBox.left + 14, invoiceBox.top + 2,
                    invoiceBox.right - 82, invoiceBox.top + 31),
            L"▣  Carga y Descripción de la Factura", g_fUi, POS_NAVY,
            DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
-    RECT itemCount = UiR(invoiceBox.right - 60, invoiceBox.top + 7,
+    RECT itemCount = UiR(invoiceBox.right - 68, invoiceBox.top + 7,
                          invoiceBox.right - 13, invoiceBox.top + 25);
     UiRound(dc, itemCount, RGB(247, 248, 250), RGB(247, 248, 250), 9);
     UiText(dc, itemCount, std::to_wstring(g_cart.size()) + L" ítems", g_fSmall, POS_MUTED,
@@ -3043,7 +3256,7 @@ static void UiDrawModernBilling(HDC dc, RECT area) {
            invoiceBox.right - 12, invoiceBox.top + 34, POS_BORDER);
 
     RECT entryPanel = UiR(invoiceBox.left + 12, invoiceBox.top + 46,
-                          invoiceBox.right - 12, invoiceBox.top + 132);
+                          invoiceBox.right - 12, invoiceBox.top + 120);
     UiRound(dc, entryPanel, RGB(248, 249, 251), POS_BORDER, 6);
     int entryLeft = entryPanel.left + 8;
     int entryGap = 6;
@@ -3051,11 +3264,11 @@ static void UiDrawModernBilling(HDC dc, RECT area) {
     int productWidth = innerEntryWidth * 25 / 100;
     int qtyWidth = std::max(56, innerEntryWidth * 13 / 100);
     int amountWidth = std::max(56, innerEntryWidth * 13 / 100);
-    int addWidth = 80;
+    int addWidth = 98;
     int descriptionWidth = innerEntryWidth - productWidth - qtyWidth - amountWidth -
                            addWidth - entryGap * 4;
-    int inputTop = entryPanel.top + 28;
-    int inputBottom = inputTop + 27;
+    int inputTop = entryPanel.top + 26;
+    int inputBottom = inputTop + 32;
     RECT skuField = UiR(entryLeft, inputTop, entryLeft + productWidth, inputBottom);
     UiPosInput(dc, skuField, L"Producto | Pago | Desc.", g_editSku, L"Ej. AM1",
                HIT_EDIT_SKU, g_ventaActiva);
@@ -3092,20 +3305,11 @@ static void UiDrawModernBilling(HDC dc, RECT area) {
                          std::min((int)entryPanel.right - 7, addLeft + addWidth), inputBottom);
     UiPosActionButton(dc, addButton, L"Agregar", 1, HIT_ADD, g_ventaActiva, nullptr, 0);
 
-    RECT observation = UiR(entryPanel.left + 40, entryPanel.top + 60,
-                           entryPanel.right - 8, entryPanel.bottom - 7);
-    UiText(dc, UiR(entryPanel.left + 8, observation.top, entryPanel.left + 37, observation.bottom),
-           L"OBS.", g_fSmall, POS_MUTED, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
-    UiRound(dc, observation, POS_CARD, POS_BORDER, 4);
-    UiText(dc, UiR(observation.left + 7, observation.top, observation.right - 7, observation.bottom),
-           L"Observaciones adicionales sobre el pedido o compostura…", g_fSmall, POS_MUTED,
-           DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
-
-    int totalsTop = invoiceBox.bottom - 48;
+    int totalsTop = invoiceBox.bottom - 52;
     int tableHeaderTop = entryPanel.bottom + 10;
     int tableHeaderHeight = 24;
     int cartTop = tableHeaderTop + tableHeaderHeight;
-    int cartBottom = std::max(cartTop + 28, totalsTop - 10);
+    int cartBottom = std::max(cartTop + 1, totalsTop - 8);
     const double colWeights[] = { 0.34, 0.40, 0.12, 0.14 };
     const wchar_t* headers[] = { L"Código - Operación", L"Descripción", L"Cantidad", L"Subtotal" };
     int tableWidth = invoiceBox.right - invoiceBox.left - 24;
@@ -3123,7 +3327,8 @@ static void UiDrawModernBilling(HDC dc, RECT area) {
     RECT cartBody = UiR(invoiceBox.left + 12, cartTop, invoiceBox.right - 12, cartBottom);
     UiRound(dc, cartBody, POS_CARD, POS_BORDER, 4);
     UiAddHit(HIT_LEGACY_CART_BODY, 0, cartBody);
-    int rowHeight = std::max(24, std::min(32, (int)(cartBody.bottom - cartBody.top) / 5));
+    int cartBodyHeight = (int)(cartBody.bottom - cartBody.top);
+    int rowHeight = std::max(16, std::min(36, cartBodyHeight / 5));
     int visibleRows = std::min((int)g_cart.size(),
                                std::max(1, (int)(cartBody.bottom - cartBody.top) / rowHeight));
     int xCode = cartBody.left;
@@ -3156,16 +3361,22 @@ static void UiDrawModernBilling(HDC dc, RECT area) {
         UiAddHit(HIT_LEGACY_CART_ROW_BASE + i, i, row);
     }
     if (g_cart.empty()) {
-        RECT emptyIcon = UiR(cartBody.left + (cartBody.right - cartBody.left) / 2 - 9,
-                             cartBody.top + 17, cartBody.left + (cartBody.right - cartBody.left) / 2 + 9,
-                             cartBody.top + 35);
-        UiPosGlyph(dc, emptyIcon, 0, POS_MUTED);
-        UiText(dc, UiR(cartBody.left + 12, cartBody.top + 40, cartBody.right - 12, cartBody.top + 62),
-               L"Sin ítems cargados en el comprobante", g_fSmall, POS_TEXT,
-               DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
-        UiText(dc, UiR(cartBody.left + 12, cartBody.top + 62, cartBody.right - 12, cartBody.top + 81),
-               L"Ingresá un código arriba o seleccioná un artículo del catálogo rápido",
-               g_fSmall, POS_MUTED, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
+        if (cartBodyHeight >= 72) {
+            RECT emptyIcon = UiR(cartBody.left + (cartBody.right - cartBody.left) / 2 - 9,
+                                 cartBody.top + 12, cartBody.left + (cartBody.right - cartBody.left) / 2 + 9,
+                                 cartBody.top + 30);
+            UiPosGlyph(dc, emptyIcon, 0, POS_MUTED);
+            UiText(dc, UiR(cartBody.left + 12, cartBody.top + 34, cartBody.right - 12, cartBody.top + 56),
+                   L"Sin ítems cargados en el comprobante", g_fSmall, POS_TEXT,
+                   DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+            UiText(dc, UiR(cartBody.left + 12, cartBody.top + 56, cartBody.right - 12, cartBody.bottom),
+                   L"Ingresá un código o seleccioná un artículo del catálogo",
+                   g_fSmall, POS_MUTED, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
+        } else {
+            UiText(dc, UiR(cartBody.left + 8, cartBody.top, cartBody.right - 8, cartBody.bottom),
+                   L"Sin ítems cargados", g_fSmall, POS_MUTED,
+                   DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+        }
     }
 
     int totalGap = 8;
@@ -3177,144 +3388,149 @@ static void UiDrawModernBilling(HDC dc, RECT area) {
         RECT box = UiR(x, totalsTop, i == 2 ? invoiceBox.right - 12 : x + totalW, invoiceBox.bottom - 10);
         UiRound(dc, box, i == 2 ? POS_NAVY : RGB(248, 249, 251),
                 i == 2 ? POS_NAVY : POS_BORDER, 6);
-        UiText(dc, UiR(box.left + 10, box.top, box.right - 68, box.bottom), totalLabels[i],
+        UiText(dc, UiR(box.left + 10, box.top, box.right - 94, box.bottom), totalLabels[i],
                g_fSmall, i == 2 ? RGB(255, 255, 255) : POS_TEXT,
                DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
-        UiText(dc, UiR(box.right - 66, box.top, box.right - 10, box.bottom), totalValues[i],
+        UiText(dc, UiR(box.right - 90, box.top, box.right - 10, box.bottom), totalValues[i],
                g_fUi, i == 2 ? RGB(255, 255, 255) : (i == 1 ? RGB(20, 145, 95) : POS_NAVY),
                DT_RIGHT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
     }
 
-    int sellerRows = (int)std::max<size_t>(1, (g_vendedores.size() + 1) / 2);
-    sellerRows = std::min(3, sellerRows);
-    int sellerHeight = 48 + sellerRows * 40;
-    if (!g_ventaActiva) sellerHeight = 48 + 4 * 34;
-    int productHeight = 90;
-    int paymentHeight = std::min(164, std::max(128,
-        bodyHeight - sellerHeight - gap * 3 - productHeight - 108));
-    int historyHeight = bodyHeight - sellerHeight - paymentHeight - productHeight - gap * 3;
-    if (historyHeight < 70) {
-        paymentHeight = std::max(112, paymentHeight - (70 - historyHeight));
-        historyHeight = bodyHeight - sellerHeight - paymentHeight - productHeight - gap * 3;
-    }
-
-    int sideY = rightColumn.top;
-    RECT sellerBox = UiR(rightColumn.left, sideY, rightColumn.right, sideY + sellerHeight);
-    if (g_ventaActiva) {
-        UiPosPanel(dc, sellerBox, L"♙  Selector de Vendedor");
-        int columns = 2;
-        int innerGap = 8;
-        int pillW = (sellerBox.right - sellerBox.left - 24 - innerGap) / columns;
-        int pillY = sellerBox.top + 43;
-        int pillH = 32;
-        if (g_vendedores.empty()) {
-            UiText(dc, UiR(sellerBox.left + 12, pillY, sellerBox.right - 12, pillY + pillH),
-                   L"Sin vendedores registrados", g_fSmall, POS_MUTED,
-                   DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
-        }
-        for (size_t i = 0; i < g_vendedores.size() && i < 6; ++i) {
-            int row = (int)i / columns;
-            int col = (int)i % columns;
-            int x = sellerBox.left + 12 + col * (pillW + innerGap);
-            int y = pillY + row * 38;
-            RECT pill = UiR(x, y, x + pillW, y + pillH);
-            bool selected = g_vendedores[i].id == g_selectedVendedor;
-            UiRound(dc, pill, selected ? POS_BLUE : POS_CARD,
-                    selected ? POS_NAVY : POS_BORDER, 5);
-            RECT numberBadge = UiR(pill.left + 7, pill.top + 6, pill.left + 22, pill.bottom - 6);
-            UiRound(dc, numberBadge, selected ? POS_NAVY : RGB(242, 244, 247),
-                    selected ? POS_NAVY : RGB(242, 244, 247), 8);
-            UiText(dc, numberBadge, std::to_wstring(i + 1), g_fSmall,
-                   selected ? RGB(255, 255, 255) : POS_MUTED,
-                   DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
-            UiText(dc, UiR(pill.left + 28, pill.top, pill.right - 5, pill.bottom),
-                   g_vendedores[i].nombre, g_fSmall, POS_TEXT,
-                   DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
-            UiAddHit(HIT_SELLER_BASE + (int)i, g_vendedores[i].id, pill);
-        }
-    } else {
-        UiPosPanel(dc, sellerBox, L"▦  Módulos");
-        struct PosModule { const wchar_t* label; const wchar_t* icon; int tab; };
-        const PosModule modules[] = {
-            { L"R. Caja", L"caja.bmp", 5 }, { L"Listados", L"listados.bmp", 10 },
-            { L"Promos", L"promos.bmp", 11 }, { L"Vendedores", L"vendedores.bmp", 7 },
-            { L"Proveedores", L"proveedores.bmp", 8 }, { L"Clientes", L"clientes.bmp", 3 },
-            { L"Tarjetas", L"tarjetas.bmp", 9 }, { L"Pendientes", L"pendientes.bmp", 6 },
-            { L"Inventario", L"inventario.bmp", 2 }, { L"Mov. Inv.", L"movinv.bmp", 12 },
-            { L"Cierre Z", L"cierre_z.bmp", 13 }, { L"Facturas", L"facturas.bmp", 1 }
-        };
-        int moduleGap = 5;
-        int moduleW = (sellerBox.right - sellerBox.left - 24 - moduleGap * 2) / 3;
-        int moduleTop = sellerBox.top + 42;
-        int moduleH = 29;
-        for (int i = 0; i < 12; ++i) {
-            int x = sellerBox.left + 12 + (i % 3) * (moduleW + moduleGap);
-            int y = moduleTop + (i / 3) * 33;
-            RECT button = UiR(x, y, x + moduleW, y + moduleH);
-            UiRound(dc, button, RGB(248, 249, 251), POS_BORDER, 4);
-            Gdiplus::Image* icon = UiAsset(modules[i].icon);
-            if (icon && icon->GetWidth() && icon->GetHeight()) {
-                Gdiplus::Graphics graphics(dc);
-                graphics.DrawImage(icon, (INT)(button.left + 5), (INT)(button.top + 6), 16, 16);
-            }
-            UiText(dc, UiR(button.left + 24, button.top, button.right - 3, button.bottom),
-                   modules[i].label, g_fSmall, POS_TEXT,
-                   DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
-            UiAddHit(HIT_NAV_BASE + modules[i].tab, 0, button);
-        }
-    }
-
-    sideY = sellerBox.bottom + gap;
-    RECT paymentBox = UiR(rightColumn.left, sideY, rightColumn.right, sideY + paymentHeight);
-    UiPosPanel(dc, paymentBox, L"▤  Cálculo de Cuota para Tarjetas");
-    RECT paymentHeader = UiR(paymentBox.left + 12, paymentBox.top + 42,
-                             paymentBox.right - 12, paymentBox.top + 61);
-    UiRound(dc, paymentHeader, RGB(255, 240, 228), RGB(255, 240, 228), 3);
-    int planX = paymentHeader.left + 8;
-    int amountX = paymentHeader.left + (paymentHeader.right - paymentHeader.left) * 55 / 100;
-    int totalX = paymentHeader.left + (paymentHeader.right - paymentHeader.left) * 78 / 100;
-    UiText(dc, UiR(planX, paymentHeader.top, amountX - 4, paymentHeader.bottom),
-           L"Plan", g_fSmall, POS_TEXT, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
-    UiText(dc, UiR(amountX, paymentHeader.top, totalX - 4, paymentHeader.bottom),
-           L"Monto x Cuota", g_fSmall, POS_TEXT, DT_RIGHT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
-    UiText(dc, UiR(totalX, paymentHeader.top, paymentHeader.right - 7, paymentHeader.bottom),
-           L"Total", g_fSmall, POS_TEXT, DT_RIGHT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
-    const int plans[] = { 1, 3, 6, 9, 12 };
-    int paymentRowHeight = std::max(15, std::min(23,
-        (int)(paymentBox.bottom - paymentHeader.bottom - 8) / 5));
+    int productTitleTop = area.bottom - 170;
+    int productPanelTop = productTitleTop + 22;
+    int productPanelBottom = area.bottom - 4;
+    int historyTop = modulesBox.bottom + 14;
+    int historyBottom = productTitleTop - 10;
+    RECT historyBox = UiR(rightColumn.left, historyTop, rightColumn.right, historyBottom);
+    UiRound(dc, historyBox, POS_CARD, POS_BORDER, 7);
+    RECT historyHeader = UiR(historyBox.left + 8, historyBox.top + 8,
+                             historyBox.right - 8, historyBox.top + 32);
+    UiFill(dc, historyHeader, RGB(239, 241, 245));
+    const wchar_t* historyCols[] = { L"Fecha", L"Código del Producto", L"Descripción", L"Cant", L"Precio" };
+    const int historyWidths[] = { 16, 24, 34, 10, 16 };
+    int historyX = historyHeader.left + 4;
+    int historyW = historyHeader.right - historyHeader.left - 8;
     for (int i = 0; i < 5; ++i) {
-        int y = paymentHeader.bottom + 2 + i * paymentRowHeight;
-        RECT row = UiR(paymentBox.left + 12, y, paymentBox.right - 12, y + paymentRowHeight);
-        if (i % 2 == 0) UiFill(dc, row, RGB(250, 251, 252));
-        std::wstring plan = std::to_wstring(plans[i]) + (plans[i] == 1 ? L" CUOTA" : L" CUOTAS");
-        UiText(dc, UiR(planX, row.top, amountX - 4, row.bottom), plan, g_fSmall, POS_TEXT,
-               DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
-        UiText(dc, UiR(amountX, row.top, totalX - 4, row.bottom),
-               FormatMoney(g_total / plans[i]), g_fSmall, POS_TEXT,
-               DT_RIGHT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
-        UiText(dc, UiR(totalX, row.top, paymentHeader.right - 7, row.bottom),
-               FormatMoney(g_total), g_fSmall, POS_TEXT,
-               DT_RIGHT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
-        if (i < 4) UiLine(dc, row.left + 3, row.bottom, row.right - 3, row.bottom, POS_BORDER);
+        int colW = historyW * historyWidths[i] / 100;
+        UiText(dc, UiR(historyX, historyHeader.top, historyX + colW, historyHeader.bottom),
+               historyCols[i], g_fSmall, POS_TEXT,
+               DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
+        historyX += colW;
+    }
+    if (g_recentItems.empty()) {
+        UiText(dc, UiR(historyBox.left + 12, historyHeader.bottom + 4,
+                       historyBox.right - 12, historyBox.bottom - 4),
+               L"Sin historial reciente", g_fSmall, POS_MUTED,
+               DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
+    } else {
+        int availableHistoryHeight = std::max(0, (int)(historyBox.bottom - historyHeader.bottom - 8));
+        int visibleHistoryRows = std::min((int)g_recentItems.size(),
+                                          std::min(8, availableHistoryHeight / 20));
+        int rowHeight = visibleHistoryRows > 0
+            ? std::max(20, std::min(26, availableHistoryHeight / visibleHistoryRows))
+            : 0;
+        for (int i = 0; i < visibleHistoryRows; ++i) {
+            const RecentItemRow& item = g_recentItems[i];
+            int y = historyHeader.bottom + 3 + i * rowHeight;
+            int x = historyHeader.left + 4;
+            std::wstring date = item.fecha.size() > 10 ? item.fecha.substr(5, 5) : item.fecha;
+            std::wstring values[] = { date, item.codigo, item.descripcion,
+                                      std::to_wstring(item.cantidad), FormatMoney(item.precio) };
+            for (int col = 0; col < 5; ++col) {
+                int colW = historyW * historyWidths[col] / 100;
+                UiText(dc, UiR(x, y, x + colW, y + rowHeight), values[col], g_fSmall, POS_TEXT,
+                       DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
+                x += colW;
+            }
+            if (i + 1 < visibleHistoryRows)
+                UiLine(dc, historyHeader.left + 2, y + rowHeight,
+                       historyHeader.right - 2, y + rowHeight, POS_BORDER);
+        }
     }
 
-    sideY = paymentBox.bottom + gap;
-    RECT itemBox = UiR(rightColumn.left, sideY, rightColumn.right, sideY + productHeight);
-    UiRound(dc, itemBox, POS_CARD, POS_BORDER, 8);
     std::wstring itemCode = selectedProduct
         ? ToWide((selectedProduct->codigo.empty()
                      ? "P-" + std::to_string(selectedProduct->id)
                      : selectedProduct->codigo).c_str())
         : L"—";
-    UiText(dc, UiR(itemBox.left + 14, itemBox.top + 2, itemBox.right - 88, itemBox.top + 29),
-           L"▣  Artículo: " + itemCode, g_fUi, POS_NAVY,
+    RECT itemTitle = UiR(rightColumn.left, productTitleTop,
+                         rightColumn.right, productPanelTop);
+    std::wstring selectedTitle = selectedProduct
+        ? itemCode + L" (" + FormatMoney(selectedProduct->precio) + L"): "
+        : L"Artículo:";
+    UiText(dc, itemTitle, selectedTitle, g_fSmall, POS_NAVY,
+           DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
+    int previewWidth = std::max(110, std::min(150, rightWidth * 26 / 100));
+    int previewGap = 10;
+    int listRight = rightColumn.right - previewWidth - previewGap;
+    RECT productList = UiR(rightColumn.left, productPanelTop, listRight, productPanelBottom);
+    RECT previewBox = UiR(listRight + previewGap, productPanelTop,
+                          rightColumn.right, productPanelBottom);
+    UiRound(dc, productList, POS_CARD, POS_BORDER, 6);
+    UiRound(dc, previewBox, POS_CARD, POS_BORDER, 6);
+
+    RECT productSearch = UiR(productList.left + 6, productList.top + 5,
+                             productList.right - 6, productList.top + 30);
+    UiRound(dc, productSearch, POS_CARD, POS_BORDER, 4);
+    UiText(dc, UiR(productSearch.left + 6, productSearch.top,
+                   productSearch.right - 6, productSearch.bottom),
+           g_legacyProductSearch.empty()
+               ? L"Buscar prenda por código, nombre, color o talle"
+               : g_legacyProductSearch,
+           g_fSmall, g_legacyProductSearch.empty() ? POS_MUTED : POS_TEXT,
            DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
-    UiText(dc, UiR(itemBox.right - 94, itemBox.top + 2, itemBox.right - 12, itemBox.top + 29),
-           selectedProduct ? FormatMoney(selectedProduct->precio) : FormatMoney(0),
-           g_fSmall, POS_NAVY, DT_RIGHT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
-    UiLine(dc, itemBox.left + 12, itemBox.top + 31, itemBox.right - 12, itemBox.top + 31, POS_BORDER);
-    RECT imageBox = UiR(itemBox.left + 12, itemBox.top + 40,
-                        itemBox.left + 92, itemBox.bottom - 9);
+    UiAddHit(HIT_EDIT_LEGACY_PRODUCT_SEARCH, 0, productSearch);
+
+    RECT stockHeader = UiR(productList.left + 5, productSearch.bottom + 4,
+                           productList.right - 5, productSearch.bottom + 26);
+    UiFill(dc, stockHeader, RGB(239, 241, 245));
+    int codeColumnWidth = (stockHeader.right - stockHeader.left) * 30 / 100;
+    UiText(dc, UiR(stockHeader.left + 3, stockHeader.top,
+                   stockHeader.left + codeColumnWidth, stockHeader.bottom),
+           L"Código", g_fSmall, POS_TEXT,
+           DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
+    UiText(dc, UiR(stockHeader.left + codeColumnWidth + 4, stockHeader.top,
+                   stockHeader.right - 3, stockHeader.bottom),
+           L"Descripción", g_fSmall, POS_TEXT,
+           DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
+
+    std::vector<int> visibleProducts = UiLegacyVisibleProducts();
+    const int productRows = 4;
+    g_legacyProductScroll = std::max(0, std::min(g_legacyProductScroll,
+        (int)visibleProducts.size() - productRows));
+    int productRowsTop = stockHeader.bottom + 2;
+    int availableProductRows = std::max(0, (int)(productList.bottom - 4 - productRowsTop));
+    int productRowHeight = std::max(16, std::min(22, availableProductRows / productRows));
+    for (int visible = 0; visible < productRows; ++visible) {
+        int displayIndex = g_legacyProductScroll + visible;
+        if (displayIndex >= (int)visibleProducts.size()) break;
+        const ProductRow& product = g_products[visibleProducts[displayIndex]];
+        int rowTop = productRowsTop + visible * productRowHeight;
+        RECT row = UiR(productList.left + 5, rowTop,
+                       productList.right - 5, rowTop + productRowHeight);
+        bool selected = displayIndex == g_legacyProductSelected;
+        if (selected) UiFill(dc, row, POS_BLUE);
+        COLORREF rowText = selected ? RGB(255, 255, 255) : POS_TEXT;
+        std::string code = product.codigo.empty() ? "P-" + std::to_string(product.id) : product.codigo;
+        UiText(dc, UiR(row.left + 4, row.top, row.left + codeColumnWidth, row.bottom),
+               ToWide(code.c_str()), g_fSmall, rowText,
+               DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
+        UiText(dc, UiR(row.left + codeColumnWidth + 4, row.top,
+                       row.right - 4, row.bottom),
+               ToWide(product.nombre.c_str()), g_fSmall, rowText,
+               DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
+        UiAddHit(HIT_LEGACY_PRODUCT_BASE + visible, product.stockId, row);
+        if (visible + 1 < productRows)
+            UiLine(dc, row.left + 2, row.bottom, row.right - 2, row.bottom, POS_BORDER);
+    }
+    if (visibleProducts.empty())
+        UiText(dc, UiR(productList.left + 8, productRowsTop, productList.right - 8,
+                       productList.bottom - 5),
+               L"Sin artículos disponibles", g_fSmall, POS_MUTED,
+               DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
+
+    RECT imageBox = UiR(previewBox.left + 6, previewBox.top + 6,
+                        previewBox.right - 6, previewBox.bottom - 6);
     UiRound(dc, imageBox, RGB(248, 249, 251), POS_BORDER, 4);
     Gdiplus::Image* itemImage = nullptr;
     if (selectedProduct && !selectedProduct->imagen.empty())
@@ -3329,63 +3545,17 @@ static void UiDrawModernBilling(HDC dc, RECT area) {
             (INT)(imageBox.left + (imageBox.right - imageBox.left - imageW) / 2),
             (INT)(imageBox.top + (imageBox.bottom - imageBox.top - imageH) / 2), imageW, imageH);
     } else {
-        UiPosGlyph(dc, UiR(imageBox.left + 27, imageBox.top + 8,
-                           imageBox.left + 53, imageBox.top + 31), 2, POS_MUTED);
-        UiText(dc, UiR(imageBox.left + 2, imageBox.bottom - 15, imageBox.right - 2, imageBox.bottom),
-               L"Sin foto", g_fSmall, POS_MUTED, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+        UiPosGlyph(dc, UiR(imageBox.left + (imageBox.right - imageBox.left) / 2 - 13,
+                           imageBox.top + 14,
+                           imageBox.left + (imageBox.right - imageBox.left) / 2 + 13,
+                           imageBox.top + 42), 2, POS_MUTED);
+        UiText(dc, UiR(imageBox.left + 4, imageBox.bottom - 24,
+                       imageBox.right - 4, imageBox.bottom - 4),
+               L"Sin foto", g_fSmall, POS_MUTED,
+               DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
     }
-    UiText(dc, UiR(imageBox.right + 8, itemBox.top + 43, itemBox.right - 12, itemBox.bottom - 9),
-           selectedProduct ? L"Clic para tomar\n" + ToWide(selectedProduct->nombre.c_str())
-                           : L"Seleccioná un artículo del catálogo",
-           g_fSmall, POS_TEXT, DT_LEFT | DT_VCENTER | DT_WORDBREAK | DT_END_ELLIPSIS | DT_NOPREFIX);
     if (g_ventaActiva && selectedProduct)
         UiAddHit(HIT_LEGACY_PRODUCT_BASE, selectedProduct->stockId, imageBox);
-
-    sideY = itemBox.bottom + gap;
-    RECT historyBox = UiR(rightColumn.left, sideY, rightColumn.right, rightColumn.bottom);
-    UiPosPanel(dc, historyBox, L"◷  Histórico del Cliente");
-    UiText(dc, UiR(historyBox.left + 13, historyBox.top + 36, historyBox.right - 12, historyBox.top + 52),
-           L"↑↓ Selecciona · Click derecho devuelve", g_fSmall, POS_MUTED,
-           DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
-    int historyHeaderTop = historyBox.top + 56;
-    RECT historyHeader = UiR(historyBox.left + 12, historyHeaderTop,
-                             historyBox.right - 12, historyHeaderTop + 20);
-    UiRound(dc, historyHeader, RGB(239, 241, 245), RGB(239, 241, 245), 3);
-    const wchar_t* historyCols[] = { L"Fecha", L"Cód.", L"Descripción", L"Cant", L"Precio" };
-    const int historyWidths[] = { 19, 17, 34, 12, 18 };
-    int historyX = historyHeader.left + 5;
-    int historyW = historyHeader.right - historyHeader.left - 10;
-    for (int i = 0; i < 5; ++i) {
-        int colW = historyW * historyWidths[i] / 100;
-        UiText(dc, UiR(historyX, historyHeader.top, historyX + colW, historyHeader.bottom),
-               historyCols[i], g_fSmall, POS_TEXT,
-               DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
-        historyX += colW;
-    }
-    if (g_recentItems.empty()) {
-        UiText(dc, UiR(historyBox.left + 14, historyHeader.bottom + 5,
-                       historyBox.right - 14, historyBox.bottom - 8),
-               g_clienteId == 0 ? L"Sin historial previo para Consumidor Final"
-                                : L"Sin historial previo para este cliente",
-               g_fSmall, POS_MUTED, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
-    } else {
-        int rowH = std::max(17, std::min(22,
-            (int)(historyBox.bottom - historyHeader.bottom - 8) / 4));
-        for (size_t i = 0; i < g_recentItems.size() && i < 4; ++i) {
-            const RecentItemRow& item = g_recentItems[i];
-            int y = historyHeader.bottom + 2 + (int)i * rowH;
-            int x = historyHeader.left + 5;
-            std::wstring date = item.fecha.size() > 10 ? item.fecha.substr(5, 5) : item.fecha;
-            std::wstring values[] = { date, item.codigo, item.descripcion,
-                                      std::to_wstring(item.cantidad), FormatMoney(item.precio) };
-            for (int col = 0; col < 5; ++col) {
-                int colW = historyW * historyWidths[col] / 100;
-                UiText(dc, UiR(x, y, x + colW, y + rowH), values[col], g_fSmall, POS_TEXT,
-                       DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
-                x += colW;
-            }
-        }
-    }
 
     if (g_ventaActiva && g_legacyClientSuggestionsOpen) {
         std::vector<int> matches = UiLegacyClientMatches();
@@ -3505,47 +3675,6 @@ static void UiDrawLegacyPos(HDC dc, RECT area) {
                    g_fSmall, black, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
             UiAddHit(HIT_NAV_BASE + module.tab, 0, button);
         }
-    } else {
-        RECT paymentBox = UiLegacyRect(area, 642, 6, 436, 163);
-        DrawEdge(dc, &paymentBox, EDGE_SUNKEN, BF_RECT);
-        RECT paymentTitle = UiLegacyRect(area, 646, 8, 239, 18);
-        UiFill(dc, paymentTitle, RGB(255, 231, 184));
-        UiText(dc, paymentTitle, L"Cálculo de cuota para Tarjetas", g_fSmall, black,
-               DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
-
-        const int colX[] = { 646, 718, 810 };
-        const int colW[] = { 72, 92, 75 };
-        const wchar_t* headers[] = { L"Plan", L"Monto x Cuota", L"Total" };
-        for (int i = 0; i < 3; ++i) {
-            RECT cell = UiLegacyRect(area, colX[i], 27, colW[i], 18);
-            UiFill(dc, cell, RGB(255, 255, 224));
-            DrawEdge(dc, &cell, EDGE_ETCHED, BF_RECT);
-            UiText(dc, cell, headers[i], g_fSmall, black, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
-        }
-
-        const int cuotas[] = { 1, 3, 6, 9, 12 };
-        for (int i = 0; i < 5; ++i) {
-            int y = 45 + i * 24;
-            RECT row = UiLegacyRect(area, 646, y, 239, 23);
-            UiFill(dc, row, RGB(255, 255, 240));
-            DrawEdge(dc, &row, EDGE_ETCHED, BF_RECT);
-            std::wstring plan = cuotas[i] == 1 ? L"1 CUOTA" : std::to_wstring(cuotas[i]) + L" CUOTAS";
-            UiText(dc, UiLegacyRect(area, 649, y, 68, 23), plan, g_fSmall, black);
-            int installment = cuotas[i] > 0 ? (int)(g_total / cuotas[i]) : 0;
-            UiText(dc, UiLegacyRect(area, 719, y, 87, 23), UiNumber(installment), g_fSmall, black,
-                   DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
-            UiText(dc, UiLegacyRect(area, 811, y, 72, 23), UiNumber((int)g_total), g_fSmall, black,
-                   DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
-        }
-
-        Gdiplus::Image* wallet = UiAsset(L"tarjetas.jpg");
-        if (wallet) {
-            Gdiplus::Graphics graphics(dc);
-            RECT imageRect = UiLegacyRect(area, 888, 10, 186, 155);
-            graphics.DrawImage(wallet, (INT)imageRect.left, (INT)imageRect.top,
-                               (INT)(imageRect.right - imageRect.left),
-                               (INT)(imageRect.bottom - imageRect.top));
-        }
     }
 
     RECT clientBox = UiLegacyRect(area, 2, 91, 438, 143);
@@ -3622,17 +3751,6 @@ static void UiDrawLegacyPos(HDC dc, RECT area) {
             }
         }
 
-        RECT ivaBox = UiLegacyRect(area, 310, 101, 126, 82);
-        UiClassicGroupBox(dc, ivaBox, L"Condicion IVA");
-        for (int i = 0; i < 2; ++i) {
-            RECT radio = UiLegacyRect(area, 317, 127 + i * 26, 15, 15);
-            UINT state = DFCS_BUTTONRADIO | DFCS_INACTIVE;
-            if ((g_clienteId == 0 && i == 1) || (g_clienteId > 0 && i == 0))
-                state |= DFCS_CHECKED;
-            DrawFrameControl(dc, &radio, DFC_BUTTON, state);
-            UiText(dc, UiLegacyRect(area, 334, 124 + i * 26, 99, 20),
-                   i == 0 ? L"Resp. Inscripto" : L"Cons. Final", g_fSmall, RGB(90, 90, 90));
-        }
         RECT taxCaption = UiLegacyRect(area, 310, 184, 126, 39);
         UiFill(dc, taxCaption, RGB(255, 255, 225));
         DrawEdge(dc, &taxCaption, EDGE_SUNKEN, BF_RECT);
@@ -3766,36 +3884,40 @@ static void UiDrawLegacyPos(HDC dc, RECT area) {
         }
     }
 
-    RECT recentBox = UiLegacyRect(area, 644, 189, 432, 198);
+    int recentHeaderTop = g_ventaActiva ? 24 : 189;
     if (g_ventaActiva) {
-        RECT historyTitle = UiLegacyRect(area, 642, 171, 436, 18);
+        RECT historyTitle = UiLegacyRect(area, 642, 6, 436, 18);
         UiFill(dc, historyTitle, RGB(255, 255, 235));
         UiText(dc, historyTitle,
                L"Histórico del Cliente  |  arriba-abajo=selecciona  |  derecha-click=devuelve",
                g_fSmall, black, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
     }
+    int recentBodyTop = recentHeaderTop + 18;
     const int recentX[] = { 644, 706, 816, 984, 1009 };
     const int recentW[] = { 62, 110, 168, 25, 50 };
     const wchar_t* recentHeaders[] = { L"Fecha", L"Código del Producto", L"Descripción", L"Cant", L"Precio" };
     for (int i = 0; i < 5; ++i) {
-        RECT cell = UiLegacyRect(area, recentX[i], 189, recentW[i], 18);
+        RECT cell = UiLegacyRect(area, recentX[i], recentHeaderTop, recentW[i], 18);
         UiFill(dc, cell, RGB(238, 238, 238));
         DrawEdge(dc, &cell, EDGE_ETCHED, BF_RECT);
         UiText(dc, cell, recentHeaders[i], g_fSmall, black, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
     }
-    RECT recentBody = UiLegacyRect(area, 644, 207, 432, 180);
+    int recentBodyHeight = 387 - recentBodyTop;
+    RECT recentBody = UiLegacyRect(area, 644, recentBodyTop, 432, recentBodyHeight);
     UiFill(dc, recentBody, g_ventaActiva ? RGB(255, 255, 240) : RGB(255, 255, 255));
     DrawEdge(dc, &recentBody, EDGE_SUNKEN, BF_RECT);
+    int recentRowHeight = g_ventaActiva ? 36 : 20;
+    int recentRowPitch = g_ventaActiva ? 38 : 21;
     for (size_t i = 0; i < g_recentItems.size() && i < 8; ++i) {
         const RecentItemRow& item = g_recentItems[i];
-        int y = 208 + (int)i * 21;
+        int y = recentBodyTop + 1 + (int)i * recentRowPitch;
         std::wstring date = item.fecha.size() > 10 ? item.fecha.substr(5, 5) : item.fecha;
-        UiText(dc, UiLegacyRect(area, 646, y, 58, 20), date, g_fSmall, black);
-        UiText(dc, UiLegacyRect(area, 708, y, 106, 20), item.codigo, g_fSmall, black);
-        UiText(dc, UiLegacyRect(area, 818, y, 164, 20), item.descripcion, g_fSmall, black);
-        UiText(dc, UiLegacyRect(area, 985, y, 22, 20), std::to_wstring(item.cantidad), g_fSmall,
+        UiText(dc, UiLegacyRect(area, 646, y, 58, recentRowHeight), date, g_fSmall, black);
+        UiText(dc, UiLegacyRect(area, 708, y, 106, recentRowHeight), item.codigo, g_fSmall, black);
+        UiText(dc, UiLegacyRect(area, 818, y, 164, recentRowHeight), item.descripcion, g_fSmall, black);
+        UiText(dc, UiLegacyRect(area, 985, y, 22, recentRowHeight), std::to_wstring(item.cantidad), g_fSmall,
                black, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
-        UiText(dc, UiLegacyRect(area, 1010, y, 64, 20), FormatMoney(item.precio), g_fSmall,
+        UiText(dc, UiLegacyRect(area, 1010, y, 64, recentRowHeight), FormatMoney(item.precio), g_fSmall,
                black, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
     }
 
@@ -4142,7 +4264,7 @@ static void UiDrawSimpleTables(HDC dc, RECT area) {
             L"Movimientos de proveedores", L"Pagos registrados por venta",
             L"Historial de movimientos por código", L"Existencias por talle y color",
             L"Análisis de ventas por artículo", L"Totales de caja por mes y tipo",
-            L"Compatibilidad de impresora fiscal"
+            L"Compatibilidad de impresora fiscal", L"Artículos adquiridos por cliente"
         };
         int gap = 3;
         int buttonWidth = (area.right - area.left - 16 - gap * 8) / 9;
@@ -4173,6 +4295,10 @@ static void UiDrawSimpleTables(HDC dc, RECT area) {
                    g_auxDateTo, HIT_EDIT_AUX_DATE_TO);
             UiButton(dc, UiR(area.left + 322, area.top + 42, area.left + 424, area.top + 68),
                      L"Actualizar", 1, HIT_AUX_FILTER);
+        } else if (g_auxKind == 9) {
+            UiText(dc, UiR(area.left + 12, area.top + 42, area.right - 12, area.top + 68),
+                   L"Cliente: " + g_auxSearch, g_fSmall, CLR_GOLD,
+                   DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
         }
         if (!g_auxMessage.empty())
             UiText(dc, UiR(area.left + 318, area.top + 42, area.right - 12, area.top + 68),
@@ -4186,7 +4312,8 @@ static void UiDrawSimpleTables(HDC dc, RECT area) {
             { L"Código", L"Producto", L"Talle", L"Color", L"Stock" },
             { L"Código", L"Producto", L"Unidades", L"Facturación" },
             { L"Mes", L"Tipo", L"Movimientos", L"Monto" },
-            { L"Componente", L"Estado", L"Detalle" }
+            { L"Componente", L"Estado", L"Detalle" },
+            { L"Cliente", L"Fecha", L"Comprobante", L"Código", L"Producto", L"Unidades", L"Importe" }
         };
         static const std::vector<double> columnWidths[] = {
             { 0.18, 0.15, 0.10, 0.27, 0.14, 0.16 },
@@ -4197,7 +4324,8 @@ static void UiDrawSimpleTables(HDC dc, RECT area) {
             { 0.14, 0.34, 0.16, 0.16, 0.20 },
             { 0.16, 0.38, 0.18, 0.28 },
             { 0.24, 0.20, 0.22, 0.34 },
-            { 0.22, 0.20, 0.58 }
+            { 0.22, 0.20, 0.58 },
+            { 0.16, 0.16, 0.14, 0.12, 0.22, 0.08, 0.12 }
         };
         UiTable(dc, UiR(area.left + 8, area.top + 74, area.right - 8, area.bottom - 8),
                 titles[g_auxKind], std::to_wstring(g_auxRows.size()) + L" registros",
@@ -4758,7 +4886,7 @@ static void UiSetTab(int tab) {
 static void UiApplyDescuento();
 
 static void UiHotkey(int key) {
-    if (key == 1) { g_ventaActiva = true; g_cart.clear(); g_descuento = 0; UiSetTab(0); g_focusEdit = HIT_EDIT_SKU; PushState(); }
+    if (key == 1) { UiStartSale(false); UiSetTab(0); g_focusEdit = HIT_EDIT_LEGACY_CLIENT_SEARCH; PushState(); }
     else if (key == 2) { UiSetTab(0); g_focusEdit = HIT_EDIT_SKU; InvalidateRect(g_hwnd, nullptr, FALSE); }
     else if (key == 3) { UiSetTab(3); g_focusEdit = HIT_EDIT_CLIENT_SEARCH; InvalidateRect(g_hwnd, nullptr, FALSE); }
     else if (key == 4) { UiSetTab(0); g_focusEdit = HIT_EDIT_DESCUENTO; Notify(L"Bonificación: ingresá el monto y presioná Enter.", "warn"); }
@@ -4927,6 +5055,7 @@ static void UiOpenSellerLedger(int id) {
         [id](const VendedorRow& item) { return item.id == id; });
     if (seller == g_vendedores.end()) return;
     g_auxKind = 1;
+    g_auxClientId = 0;
     g_auxSearch = seller->nombre;
     g_auxSelectedRow = -1;
     RefreshAuxiliaryData();
@@ -4938,6 +5067,19 @@ static void UiOpenClientLedger(int id) {
         [id](const ClientRow& item) { return item.id == id; });
     if (client == g_clients.end()) return;
     g_auxKind = 0;
+    g_auxClientId = 0;
+    g_auxSearch = client->nombre;
+    g_auxSelectedRow = -1;
+    RefreshAuxiliaryData();
+    OpenModuleWindow(15);
+}
+
+static void UiOpenClientPurchases(int id) {
+    auto client = std::find_if(g_clients.begin(), g_clients.end(),
+        [id](const ClientRow& item) { return item.id == id; });
+    if (client == g_clients.end()) return;
+    g_auxKind = 9;
+    g_auxClientId = id;
     g_auxSearch = client->nombre;
     g_auxSelectedRow = -1;
     RefreshAuxiliaryData();
@@ -4949,6 +5091,7 @@ static void UiOpenProviderLedger(int id) {
         [id](const ProveedorRow& item) { return item.id == id; });
     if (provider == g_proveedores.end()) return;
     g_auxKind = 2;
+    g_auxClientId = 0;
     g_auxSearch = provider->nombre;
     g_auxSelectedRow = -1;
     RefreshAuxiliaryData();
@@ -5739,6 +5882,31 @@ static void UiModuleFormSave() {
     if (action == HIT_ADD_MOV_STOCK) IntentarSincronizar(true);
 }
 
+static void UiStartSale(bool morocho) {
+    if (morocho) {
+        if (!g_ventaMorocho) g_tipoAntesMorocho = g_tipo;
+        g_tipo = "FACTURA_INT";
+    } else if (g_ventaMorocho) {
+        g_tipo = g_tipoAntesMorocho;
+        g_tipoAntesMorocho.clear();
+    }
+    g_ventaMorocho = morocho;
+    g_ventaActiva = true;
+    g_cart.clear();
+    g_legacyCartSelected = -1;
+    g_descuento = 0;
+    g_editRecibido = L"0";
+    g_posStep = 0;
+    g_clienteId = 0;
+    g_legacyClientSearch.clear();
+    g_legacyClientSuggestionsOpen = false;
+    g_focusEdit = HIT_EDIT_LEGACY_CLIENT_SEARCH;
+    PushState();
+    Notify(morocho
+        ? L"Nueva factura interna (modo alternativo): IVA oculto."
+        : L"Nueva factura: escribí el apellido o Enter para consumidor final.", "");
+}
+
 static void UiDispatch(int id, int data) {
     if (g_newClientOpen) {
         if (id == HIT_NEW_CLIENT_SAVE) UiCreateLegacyClient();
@@ -5772,18 +5940,7 @@ static void UiDispatch(int id, int data) {
         return;
     }
     if (id == HIT_NUEVA) {
-        g_ventaActiva = true;
-        g_cart.clear();
-        g_legacyCartSelected = -1;
-        g_descuento = 0;
-        g_editRecibido = L"0";
-        g_posStep = 0;
-        g_clienteId = 0;
-        g_legacyClientSearch.clear();
-        g_legacyClientSuggestionsOpen = false;
-        g_focusEdit = HIT_EDIT_LEGACY_CLIENT_SEARCH;
-        PushState();
-        Notify(L"Nueva factura: escribí el apellido o Enter para consumidor final.", "");
+        UiStartSale(false);
         return;
     }
     if (id == HIT_EDIT_LEGACY_CLIENT_SEARCH) {
@@ -5891,6 +6048,7 @@ static void UiDispatch(int id, int data) {
     }
     if (id >= HIT_AUX_TYPE_BASE && id < HIT_AUX_TYPE_BASE + 9) {
         g_auxKind = id - HIT_AUX_TYPE_BASE;
+        g_auxClientId = 0;
         g_auxSelectedRow = -1;
         RefreshAuxiliaryData();
         g_scroll = 0;
@@ -5982,7 +6140,15 @@ static void UiDispatch(int id, int data) {
         InvalidateRect(g_hwnd, nullptr, FALSE);
         return;
     }
-    if (id == HIT_TIPO) { g_tipo = g_tipo == "FACTURA_A" ? "FACTURA_B" : "FACTURA_A"; PushState(); return; }
+    if (id == HIT_TIPO) {
+        if (g_ventaMorocho) {
+            Notify(L"El tipo de comprobante R se mantiene en modo interno.", "warn");
+            return;
+        }
+        g_tipo = g_tipo == "FACTURA_A" ? "FACTURA_B" : "FACTURA_A";
+        PushState();
+        return;
+    }
     if (id == HIT_ADD) { UiAdd(); return; }
     if (id == HIT_COBRAR) {
         if (!g_ventaActiva) { Notify(L"Presioná NUEVA para iniciar una factura.", "warn"); return; }
@@ -5998,6 +6164,11 @@ static void UiDispatch(int id, int data) {
         g_descuento = 0;
         g_editRecibido = L"0";
         g_ventaActiva = false;
+        if (g_ventaMorocho) {
+            g_tipo = g_tipoAntesMorocho;
+            g_ventaMorocho = false;
+            g_tipoAntesMorocho.clear();
+        }
         PushState();
         return;
     }
@@ -6334,8 +6505,79 @@ static void UiOnLButtonDown(HWND, LPARAM lp) {
     }
 }
 
+static void UiOpenMorochoAuxiliary(int kind) {
+    g_auxKind = kind;
+    g_auxClientId = 0;
+    g_auxSearch.clear();
+    g_auxSelectedRow = -1;
+    RefreshAuxiliaryData();
+    OpenModuleWindow(15);
+}
+
+static void UiDispatchMorocho(int tab) {
+    switch (tab) {
+    case 1:
+        OpenModuleWindow(1, true);
+        break;
+    case 2:
+        OpenModuleWindow(10, true);
+        break;
+    case 3:
+        OpenModuleWindow(3, true);
+        break;
+    case 5:
+        OpenModuleWindow(5, true);
+        OpenModuleWindow(13, true);
+        UiOpenMorochoAuxiliary(7);
+        break;
+    case 7:
+        OpenModuleWindow(7, true);
+        UiOpenMorochoAuxiliary(1);
+        break;
+    case 8:
+        OpenModuleWindow(8, true);
+        g_moduleOrderProviderId = 0;
+        OpenModuleWindow(6);
+        UiOpenMorochoAuxiliary(2);
+        break;
+    case 9:
+        OpenModuleWindow(9, true);
+        UiOpenMorochoAuxiliary(3);
+        break;
+    case 10:
+        OpenModuleWindow(10, true);
+        break;
+    case 11:
+        UiOpenMorochoAuxiliary(6);
+        break;
+    case 12:
+        OpenModuleWindow(12, true);
+        UiOpenMorochoAuxiliary(4);
+        break;
+    case 13:
+        UiOpenMorochoAuxiliary(8);
+        break;
+    default:
+        break;
+    }
+}
+
 static void UiOnRButtonDown(HWND, LPARAM lp) {
     POINT p{ LOWORD(lp), HIWORD(lp) };
+    if (GetKeyState(VK_SHIFT) & 0x8000) {
+        for (auto it = g_hits.rbegin(); it != g_hits.rend(); ++it) {
+            if (!UiInside(it->rc, p)) continue;
+            if (it->id == HIT_NUEVA) {
+                UiStartSale(true);
+                return;
+            }
+            if (it->id >= HIT_NAV_BASE && it->id < HIT_NAV_BASE + 16) {
+                UiDispatchMorocho(it->id - HIT_NAV_BASE);
+                return;
+            }
+            break;
+        }
+    }
     for (auto it = g_hits.rbegin(); it != g_hits.rend(); ++it) {
         if (!UiInside(it->rc, p)) continue;
         if (it->id >= HIT_LEGACY_CART_ROW_BASE && it->id < HIT_LEGACY_CART_ROW_BASE + 60 &&
@@ -6350,25 +6592,25 @@ static void UiOnRButtonDown(HWND, LPARAM lp) {
 static bool UiInit() {
     Gdiplus::GdiplusStartupInput input;
     if (GdiplusStartup(&g_gdiToken, &input, nullptr) != Gdiplus::Ok) return false;
-    g_fUi = CreateFontW(16, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS,
+    g_fUi = CreateFontW(18, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS,
                         CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_DONTCARE, L"Segoe UI");
-    g_fSmall = CreateFontW(13, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS,
+    g_fSmall = CreateFontW(15, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS,
                            CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_DONTCARE, L"Segoe UI");
-    g_fHint = CreateFontW(11, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS,
+    g_fHint = CreateFontW(13, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS,
                           CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_DONTCARE, L"Segoe UI");
-    g_fMono = CreateFontW(15, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS,
+    g_fMono = CreateFontW(17, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS,
                           CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_DONTCARE, L"Consolas");
-    g_fTitle = CreateFontW(24, 0, 0, 0, FW_BOLD, FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS,
+    g_fTitle = CreateFontW(28, 0, 0, 0, FW_BOLD, FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS,
                            CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_DONTCARE, L"Segoe UI");
-    g_fBig = CreateFontW(34, 0, 0, 0, FW_BOLD, FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS,
+    g_fBig = CreateFontW(38, 0, 0, 0, FW_BOLD, FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS,
                          CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_DONTCARE, L"Segoe UI");
-    g_fTotal = CreateFontW(44, 0, 0, 0, FW_BOLD, FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS,
+    g_fTotal = CreateFontW(48, 0, 0, 0, FW_BOLD, FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS,
                            CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_DONTCARE, L"Segoe UI");
-    g_fInvoice = CreateFontW(30, 0, 0, 0, FW_BOLD, FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS,
+    g_fInvoice = CreateFontW(32, 0, 0, 0, FW_BOLD, FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS,
                              CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_DONTCARE, L"Arial");
-    g_fLegacyBold = CreateFontW(16, 0, 0, 0, FW_BOLD, FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS,
+    g_fLegacyBold = CreateFontW(18, 0, 0, 0, FW_BOLD, FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS,
                                 CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_DONTCARE, L"Segoe UI");
-    g_fInventoryBold = CreateFontW(13, 0, 0, 0, FW_BOLD, FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS,
+    g_fInventoryBold = CreateFontW(15, 0, 0, 0, FW_BOLD, FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS,
                                    CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_DONTCARE, L"MS Sans Serif");
     g_editCfgUrl = g_serverUrl;
     g_editCfgToken = g_syncToken;
@@ -6564,7 +6806,10 @@ static void UiPaintModuleWindow(HWND hwnd) {
         UiText(mem, UiR(16, 0, rc.right - 16, 42), L"Carlo Magno  /  " +
                std::wstring(titles[g_activeTab]), g_fTitle, CLR_GOLD,
                DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
-        UiText(mem, UiR(rc.right / 2, 0, rc.right - 16, 42), hints[g_activeTab], g_fHint,
+        std::wstring hint = hints[g_activeTab];
+        if (g_activeTab == 3 && g_moduleWindowMorocho[hwnd])
+            hint = L"Clic derecho: artículos adquiridos · Doble clic o F9: cuenta corriente";
+        UiText(mem, UiR(rc.right / 2, 0, rc.right - 16, 42), hint, g_fHint,
                CLR_MUTED, DT_RIGHT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
         RECT area = UiR(0, 42, rc.right, rc.bottom);
         if (g_moduleFormOpen && g_moduleFormOwner == hwnd) {
@@ -6629,6 +6874,7 @@ static LRESULT CALLBACK ModuleWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         const CREATESTRUCTW* create = reinterpret_cast<const CREATESTRUCTW*>(lp);
         int tab = (int)(INT_PTR)create->lpCreateParams;
         g_moduleWindowTabs[hwnd] = tab;
+        g_moduleWindowMorocho[hwnd] = false;
         g_moduleWindowHits[hwnd] = {};
         g_moduleWindowScroll[hwnd] = 0;
         g_moduleWindowFocus[hwnd] = 0;
@@ -6685,7 +6931,8 @@ static LRESULT CALLBACK ModuleWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             UiOpenSellerLedger(data);
         } else if (g_activeTab == 3 && hit >= HIT_MODULE_CLIENT_ROW_BASE &&
                    hit < HIT_MODULE_CLIENT_ROW_BASE + 500) {
-            UiOpenClientLedger(data);
+            if (g_moduleWindowMorocho[hwnd]) UiOpenClientPurchases(data);
+            else UiOpenClientLedger(data);
         }
         UiRestoreModuleContext(hwnd, snapshot);
         return 0;
@@ -6757,6 +7004,7 @@ static LRESULT CALLBACK ModuleWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             g_focusEdit = 0;
         }
         g_moduleWindowTabs.erase(hwnd);
+        g_moduleWindowMorocho.erase(hwnd);
         g_moduleWindowHits.erase(hwnd);
         g_moduleWindowScroll.erase(hwnd);
         g_moduleWindowFocus.erase(hwnd);
@@ -6766,10 +7014,11 @@ static LRESULT CALLBACK ModuleWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
     }
 }
 
-static void OpenModuleWindow(int tab) {
+static void OpenModuleWindow(int tab, bool morocho) {
     tab = std::max(1, std::min(15, tab));
     for (const auto& entry : g_moduleWindowTabs) {
         if (entry.second == tab && IsWindow(entry.first)) {
+            g_moduleWindowMorocho[entry.first] = morocho;
             ShowWindow(entry.first, SW_RESTORE);
             SetForegroundWindow(entry.first);
             InvalidateRect(entry.first, nullptr, FALSE);
@@ -6794,6 +7043,7 @@ static void OpenModuleWindow(int tab) {
         Notify("No se pudo abrir la ventana del módulo.", "error");
         return;
     }
+    g_moduleWindowMorocho[window] = morocho;
     ShowWindow(window, SW_SHOW);
     UpdateWindow(window);
 }
@@ -6873,13 +7123,25 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR lpCmdLine, int nCmdShow) {
 
     DWORD windowStyle = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX |
         WS_MAXIMIZEBOX | WS_BORDER | WS_CLIPCHILDREN | WS_CLIPSIBLINGS;
-    RECT windowRect{ 0, 0, 900, 720 };
+    RECT windowRect{ 0, 0, 1100, 780 };
     AdjustWindowRectEx(&windowRect, windowStyle, FALSE, WS_EX_APPWINDOW);
-    int winW = windowRect.right - windowRect.left;
-    int winH = windowRect.bottom - windowRect.top;
-    int screenW = GetSystemMetrics(SM_CXSCREEN), screenH = GetSystemMetrics(SM_CYSCREEN);
-    int winX = std::max(0, (screenW - winW) / 2);
-    int winY = std::max(0, (screenH - winH) / 2);
+    RECT minWindowRect{ 0, 0, 900, 650 };
+    AdjustWindowRectEx(&minWindowRect, windowStyle, FALSE, WS_EX_APPWINDOW);
+    RECT workArea{};
+    if (!SystemParametersInfoW(SPI_GETWORKAREA, 0, &workArea, 0))
+        workArea = RECT{ 0, 0, GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN) };
+    int workWidth = workArea.right - workArea.left;
+    int workHeight = workArea.bottom - workArea.top;
+    int minWindowWidth = minWindowRect.right - minWindowRect.left;
+    int minWindowHeight = minWindowRect.bottom - minWindowRect.top;
+    int maxWindowWidth = std::max(minWindowWidth, workWidth - 24);
+    int maxWindowHeight = std::max(minWindowHeight, workHeight - 24);
+    int desiredWindowWidth = static_cast<int>(windowRect.right - windowRect.left);
+    int desiredWindowHeight = static_cast<int>(windowRect.bottom - windowRect.top);
+    int winW = std::min(desiredWindowWidth, maxWindowWidth);
+    int winH = std::min(desiredWindowHeight, maxWindowHeight);
+    int winX = workArea.left + std::max(0, (workWidth - winW) / 2);
+    int winY = workArea.top + std::max(0, (workHeight - winH) / 2);
     g_hwnd = CreateWindowExW(WS_EX_APPWINDOW, wc.lpszClassName, L"Carlo Magno",
         windowStyle,
         winX, winY, winW, winH, nullptr, nullptr, hInst, nullptr);

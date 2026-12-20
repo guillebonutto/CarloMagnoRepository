@@ -7,7 +7,12 @@ from django.conf import settings
 
 class MercadoPagoService:
     def __init__(self):
-        self.sdk = mercadopago.SDK(settings.MERCADO_PAGO_ACCESS_TOKEN)
+        access_token = settings.MERCADO_PAGO_ACCESS_TOKEN.strip()
+        if not access_token:
+            raise ValueError(
+                'Falta configurar MERCADO_PAGO_ACCESS_TOKEN en el entorno.'
+            )
+        self.sdk = mercadopago.SDK(access_token)
 
     def _api_request(self, method, path, *, params=None, payload=None, idempotency_key=None):
         headers = {
@@ -94,6 +99,35 @@ class MercadoPagoService:
             },
         )
 
+    def buscar_pagos(self, desde, hasta, *, limit=50):
+        return self._api_request(
+            'GET',
+            '/v1/payments/search',
+            params={
+                'sort': 'date_created',
+                'criteria': 'desc',
+                'range': 'date_created',
+                'begin_date': desde,
+                'end_date': hasta,
+                'limit': min(max(int(limit), 1), 100),
+                'offset': 0,
+            },
+        )
+
+    def reintegrar_pago(self, payment_id, monto, idempotency_key):
+        payment_id = str(payment_id)
+        if not payment_id.isdigit():
+            raise ValueError('El identificador del pago de Mercado Pago no es válido.')
+        amount = Decimal(str(monto)).quantize(Decimal('0.01'))
+        if amount <= 0:
+            raise ValueError('El importe del reintegro debe ser mayor que cero.')
+        return self._api_request(
+            'POST',
+            f'/v1/payments/{quote(payment_id, safe="")}/refunds',
+            payload={'amount': float(amount)},
+            idempotency_key=idempotency_key,
+        )
+
     def crear_preferencia_pos(
         self,
         total,
@@ -167,6 +201,7 @@ class MercadoPagoService:
                 "failure": failure_url,
                 "pending": pending_url
             },
+            "auto_return": "approved",
             "external_reference": str(carrito.id),
             "statement_descriptor": "CARLOMAGNO",
         }

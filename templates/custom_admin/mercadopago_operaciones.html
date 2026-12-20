@@ -1,0 +1,21 @@
+{% extends 'custom_admin/base.html' %}
+{% block title %}Operaciones Mercado Pago - Carlo Magno{% endblock %}
+{% block content %}
+<div class="container-fluid py-4">
+  <h2 class="mb-4"><i class="fas fa-credit-card me-2"></i>Operaciones Mercado Pago</h2>
+  {% if api_error %}<div class="alert alert-warning">{{ api_error }}</div>{% endif %}
+  <form method="get" class="row g-2 mb-3"><div class="col-auto"><input class="form-control" type="date" name="desde" value="{{ desde }}"></div><div class="col-auto"><input class="form-control" type="date" name="hasta" value="{{ hasta }}"></div><div class="col-auto"><button class="btn btn-primary">Consultar</button></div></form>
+  <div class="card mb-4"><div class="card-header">Pagos locales reintegrables</div><div class="table-responsive"><table class="table table-hover mb-0">
+    <thead><tr><th>Venta</th><th>Fecha</th><th>Medio</th><th class="text-end">Pagado</th><th class="text-end">Reintegrado</th><th class="text-end">Disponible</th><th>Reintegro</th></tr></thead>
+    <tbody>{% for pago in pagos %}
+      <tr><td>{{ pago.venta.numero }}</td><td>{{ pago.fecha|date:"d/m/Y H:i" }}</td><td>{{ pago.get_medio_pago_display }}</td><td class="text-end">${{ pago.monto|floatformat:2 }}</td><td class="text-end">${{ pago.reintegrado|floatformat:2 }}</td><td class="text-end">${{ pago.disponible|floatformat:2 }}</td>
+        <td>{% if pago.disponible > 0 and not pago.reintegro_pendiente %}
+          <form method="post" class="d-flex gap-1">{% csrf_token %}<input type="hidden" name="venta_pago_id" value="{{ pago.pk }}"><input type="hidden" name="confirmar" value="1"><input class="form-control form-control-sm" type="number" name="monto" min="0.01" max="{{ pago.disponible }}" step="0.01" required><button class="btn btn-sm btn-danger">Reintegrar</button></form>
+          {% elif pago.reintegro_pendiente %}<span class="badge bg-warning text-dark">Pendiente</span>{% else %}<span class="text-muted">Sin disponible</span>{% endif %}</td></tr>
+      {% empty %}<tr><td colspan="7" class="text-center text-muted py-4">No hay pagos locales en el período.</td></tr>{% endfor %}</tbody>
+  </table></div></div>
+  <div class="card"><div class="card-header">Operaciones devueltas por Mercado Pago</div><div class="table-responsive"><table class="table table-sm mb-0"><thead><tr><th>ID</th><th>Fecha</th><th>Estado</th><th>Medio</th><th>Referencia</th><th class="text-end">Importe</th></tr></thead><tbody>
+    {% for operacion in operaciones %}<tr><td>{{ operacion.id }}</td><td>{{ operacion.fecha }}</td><td>{{ operacion.estado }}</td><td>{{ operacion.medio }}</td><td>{{ operacion.referencia }}</td><td class="text-end">{{ operacion.importe }} {{ operacion.moneda }}</td></tr>{% empty %}<tr><td colspan="6" class="text-center text-muted py-3">Sin operaciones disponibles.</td></tr>{% endfor %}
+  </tbody></table></div></div>
+</div>
+{% endblock %}

@@ -1,0 +1,21 @@
+{% extends 'custom_admin/base.html' %}
+{% block title %}{{ titulo }} - Carlo Magno{% endblock %}
+{% block content %}
+<div class="container py-4">
+  <h2 class="mb-4"><i class="fas fa-file-invoice me-2"></i>{{ titulo }}</h2>
+  <div class="alert alert-warning">Esta operación crea un borrador interno. No emite ni autoriza comprobantes fiscales en ARCA.</div>
+  <div class="card"><div class="card-body">
+    <form method="post" class="row g-3">
+      {% csrf_token %}
+      <div class="col-md-6"><label class="form-label">Comprobante original</label>
+        <select class="form-select" name="comprobante_id" required><option value="">Seleccionar</option>
+          {% for comprobante in comprobantes %}<option value="{{ comprobante.pk }}">{{ comprobante.numero }} · ${{ comprobante.total|floatformat:2 }}</option>{% endfor %}
+        </select>
+      </div>
+      <div class="col-md-3"><label class="form-label">Importe</label><input class="form-control" type="number" name="importe" min="0.01" step="0.01" required></div>
+      <div class="col-md-12"><label class="form-label">Motivo / detalle</label><input class="form-control" name="motivo" maxlength="200" required></div>
+      <div class="col-12"><button class="btn btn-primary">Crear borrador {{ tipo }}</button></div>
+    </form>
+  </div></div>
+</div>
+{% endblock %}

@@ -5,6 +5,8 @@ from django.contrib.auth import update_session_auth_hash
 from django.contrib.auth.decorators import login_required
 from django.contrib import messages
 from django.contrib.auth.forms import PasswordChangeForm
+from django.core.exceptions import ValidationError
+from django.conf import settings
 from django.http import JsonResponse
 from django.core.paginator import Paginator
 from django.views.decorators.http import require_POST
@@ -13,13 +15,36 @@ from django import forms
 from productos.models import Producto, Categoria, Color, CorteCalce, Estilo, Tipo, Calce, Marca, Talle, Cliente, Direccion, ProductoStock, Pedido, PedidoItem, Cupon, Carrito, CarritoItem, MetaMensual, RegistroVisita, Venta
 from productos.forms import CorteCalceForm, ProductoForm, IngresoStockPorLectorForm
 from django.db import connection, router, transaction
-from django.db.models import F, Q, Sum, Count, Avg, Value
+from django.db.models import F, Q, Sum, Count, Avg, Value, IntegerField
 from django.db.models.functions import Coalesce, ExtractMonth
 from django.utils import timezone
-from datetime import timedelta
+from datetime import datetime, time, timedelta
 import unicodedata
 import json
 import math
+import zipfile
+from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
+from openpyxl import load_workbook
+from openpyxl.utils.exceptions import InvalidFileException
+from django.utils.dateparse import parse_date, parse_datetime
+from productos.mercado_pago_service import MercadoPagoService
+from productos.models import (
+    DocumentoProveedor,
+    DocumentoProveedorItem,
+    GrupoCliente,
+    MovimientoCaja,
+    MovimientoCuentaCorriente,
+    MovimientoProveedor,
+    MovimientoStock,
+    ProductoStock,
+    Proveedor,
+    ReintegroMercadoPago,
+    VentaItem,
+    VentaPago,
+    VencimientoProveedor,
+)
+from .xlsx_utils import workbook_response
+from requests.exceptions import RequestException
 
 # Formularios
 # class ProductForm(ModelForm):
@@ -229,7 +254,17 @@ def dashboard(request):
     total_productos = Producto.objects.count()
     total_categories = Categoria.objects.count()
     total_marcas = Marca.objects.count()
-    low_stock = ProductoStock.objects.filter(stock__lt=5).count()
+    low_stock = (
+        Producto.objects.annotate(
+            stock_total=Coalesce(
+                Sum('stock_items__stock'),
+                Value(0),
+                output_field=IntegerField(),
+            )
+        )
+        .filter(stock_total__lt=5)
+        .count()
+    )
     metas_db = {
         meta.mes: float(meta.meta_ventas)
         for meta in MetaMensual.objects.filter(año=año_actual)
@@ -1200,6 +1235,218 @@ def clientes(request):
     clientes = Cliente.objects.all()
     return render(request, 'custom_admin/clientes.html', {'clientes': clientes})
 
+
+@login_required(login_url='login')
+def clientes_saldos(request):
+    if not request.user.is_staff:
+        return redirect('inicio')
+
+    if request.method == 'POST':
+        try:
+            cliente_id = int(request.POST.get('cliente_id', ''))
+            monto = Decimal(request.POST.get('monto', '').replace(',', '.'))
+        except (TypeError, ValueError, InvalidOperation):
+            messages.error(request, 'Ingresá un cliente y un importe válido.')
+            return redirect('clientes_saldos')
+
+        if monto <= 0 or monto.as_tuple().exponent < -2:
+            messages.error(request, 'El pago debe ser positivo y tener hasta dos decimales.')
+            return redirect('clientes_saldos')
+
+        with transaction.atomic():
+            cliente = get_object_or_404(
+                Cliente.objects.select_for_update(),
+                pk=cliente_id,
+            )
+            resumen = MovimientoCuentaCorriente.objects.filter(
+                cliente=cliente,
+            ).values('tipo').annotate(total=Sum('monto'))
+            saldo = sum(
+                (row['total'] if row['tipo'] == 'CARGO' else -row['total'])
+                for row in resumen
+            )
+            if monto > saldo:
+                messages.error(
+                    request,
+                    f'El pago no puede superar el saldo pendiente de ${saldo:.2f}.',
+                )
+            else:
+                MovimientoCuentaCorriente.objects.create(
+                    cliente=cliente,
+                    tipo='PAGO',
+                    concepto=request.POST.get('concepto', '').strip()[:160]
+                    or 'Pago de cuenta corriente',
+                    monto=monto,
+                )
+                messages.success(request, 'Pago registrado en la cuenta corriente.')
+        return redirect('clientes_saldos')
+
+    busqueda = request.GET.get('q', '').strip()
+    clientes_query = Cliente.objects.all().order_by('apellidos', 'nombre')
+    if busqueda:
+        clientes_query = clientes_query.filter(
+            Q(nombre__icontains=busqueda)
+            | Q(apellidos__icontains=busqueda)
+            | Q(email__icontains=busqueda)
+        )
+    pagina = Paginator(clientes_query, 50).get_page(request.GET.get('page'))
+    cliente_ids = [cliente.pk for cliente in pagina.object_list]
+    resumen = MovimientoCuentaCorriente.objects.filter(
+        cliente_id__in=cliente_ids,
+    ).values('cliente_id', 'tipo').annotate(total=Sum('monto'))
+    saldos = {}
+    for row in resumen:
+        saldo = row['total'] if row['tipo'] == 'CARGO' else -row['total']
+        saldos[row['cliente_id']] = saldos.get(row['cliente_id'], Decimal('0')) + saldo
+    for cliente in pagina.object_list:
+        cliente.saldo_actual = saldos.get(cliente.pk, Decimal('0'))
+
+    return render(request, 'custom_admin/clientes_saldos.html', {
+        'pagina': pagina,
+        'busqueda': busqueda,
+    })
+
+
+@login_required(login_url='login')
+def clientes_importar(request):
+    if not request.user.is_staff:
+        return redirect('inicio')
+
+    if request.method == 'POST':
+        archivo = request.FILES.get('archivo')
+        if not archivo:
+            messages.error(request, 'Seleccioná un archivo XLSX.')
+        elif archivo.size > 5 * 1024 * 1024:
+            messages.error(request, 'El archivo no puede superar los 5 MB.')
+        elif not archivo.name.lower().endswith('.xlsx'):
+            messages.error(request, 'El formato aceptado es .xlsx.')
+        else:
+            try:
+                libro = load_workbook(archivo, read_only=True, data_only=True)
+            except (InvalidFileException, zipfile.BadZipFile):
+                messages.error(request, 'El archivo Excel está dañado o no es válido.')
+            else:
+                hoja = libro.active
+                filas = hoja.iter_rows(values_only=True)
+                encabezados = next(filas, None)
+                encabezados = [
+                    str(value or '').strip().lower() for value in (encabezados or [])
+                ]
+                requeridos = {'nombre', 'apellidos', 'email'}
+                if not requeridos.issubset(encabezados):
+                    messages.error(
+                        request,
+                        'El Excel debe incluir las columnas nombre, apellidos y email.',
+                    )
+                else:
+                    importaciones = []
+                    errores = []
+                    emails_vistos = set()
+                    for numero_fila, valores in enumerate(filas, start=2):
+                        if not any(value is not None and str(value).strip() for value in valores):
+                            continue
+                        fila = dict(zip(encabezados, valores))
+                        email = str(fila.get('email') or '').strip().lower()
+                        if not email:
+                            errores.append(f'Fila {numero_fila}: falta el email.')
+                            continue
+                        if email in emails_vistos:
+                            errores.append(f'Fila {numero_fila}: email duplicado ({email}).')
+                            continue
+                        emails_vistos.add(email)
+
+                        grupo_id = ''
+                        grupo_nombre = str(fila.get('grupo') or '').strip()
+                        if grupo_nombre:
+                            grupo = GrupoCliente.objects.filter(
+                                nombre__iexact=grupo_nombre,
+                            ).first()
+                            if not grupo:
+                                errores.append(
+                                    f'Fila {numero_fila}: no existe el grupo "{grupo_nombre}".'
+                                )
+                                continue
+                            grupo_id = grupo.pk
+                        existente = Cliente.objects.filter(email__iexact=email).first()
+                        datos = {
+                            'nombre': str(fila.get('nombre') or '').strip(),
+                            'apellidos': str(fila.get('apellidos') or '').strip(),
+                            'email': email,
+                            'tratamiento': str(fila.get('tratamiento') or 'SR').strip().upper(),
+                            'grupo': grupo_id,
+                            'ventas_totales': (
+                                existente.ventas_totales if existente else Decimal('0')
+                            ),
+                            'activado': str(fila.get('activado') or 'true').strip().lower()
+                            not in {'0', 'false', 'no', 'inactivo'},
+                            'boletin': str(fila.get('boletin') or '').strip().lower()
+                            in {'1', 'true', 'si', 'sí', 'yes'},
+                            'ofertas_asociados': str(
+                                fila.get('ofertas_asociados') or '',
+                            ).strip().lower() in {'1', 'true', 'si', 'sí', 'yes'},
+                        }
+                        formulario = ClienteForm(datos, instance=existente)
+                        if formulario.is_valid():
+                            importaciones.append(formulario)
+                        else:
+                            errores.append(
+                                f'Fila {numero_fila}: '
+                                + '; '.join(
+                                    f'{campo}: {", ".join(mensajes)}'
+                                    for campo, mensajes in formulario.errors.items()
+                                )
+                            )
+
+                    libro.close()
+                    if not importaciones and not errores:
+                        messages.error(request, 'El Excel no contiene clientes para importar.')
+                    elif errores:
+                        messages.error(
+                            request,
+                            'No se importó ningún cliente. Revisá: '
+                            + ' | '.join(errores[:5]),
+                        )
+                    else:
+                        with transaction.atomic():
+                            for formulario in importaciones:
+                                formulario.save()
+                        messages.success(
+                            request,
+                            f'Se importaron o actualizaron {len(importaciones)} clientes.',
+                        )
+
+    return render(request, 'custom_admin/clientes_importar.html')
+
+
+@login_required(login_url='login')
+def clientes_exportar(request):
+    if not request.user.is_staff:
+        return redirect('inicio')
+
+    clientes = Cliente.objects.select_related('grupo').order_by('apellidos', 'nombre')
+    return workbook_response(
+        'clientes.xlsx',
+        [
+            'nombre', 'apellidos', 'email', 'tratamiento', 'grupo',
+            'activado', 'boletin', 'ofertas_asociados',
+        ],
+        (
+            [
+                cliente.nombre,
+                cliente.apellidos,
+                cliente.email,
+                cliente.tratamiento,
+                cliente.grupo.nombre if cliente.grupo else '',
+                cliente.activado,
+                cliente.boletin,
+                cliente.ofertas_asociados,
+            ]
+            for cliente in clientes
+        ),
+        sheet_name='Clientes',
+    )
+
+
 @login_required(login_url='login')
 def agregar_cliente(request):
     if not request.user.is_staff:
@@ -1374,6 +1621,13 @@ def stock(request):
             | Q(talle__nombre__icontains=search_query)
             | Q(talle__abbreviation__icontains=search_query)
         )
+    total_stock_units = stock_items.aggregate(
+        total=Coalesce(
+            Sum('stock'),
+            Value(0),
+            output_field=IntegerField(),
+        )
+    )['total']
     stock_items = stock_items.order_by(*sort_options[sort_by])
 
     grouped_items = {}
@@ -1408,6 +1662,7 @@ def stock(request):
             'search_query': search_query,
             'sort_by': sort_by,
             'total_stock_items': sum(len(group['items']) for group in letter_groups),
+            'total_stock_units': total_stock_units,
         },
     )
 
@@ -2927,4 +3182,1110 @@ def caja_promos_panel(request):
         'movimientos': MovimientoCaja.objects.select_related('rubro').all()[:60],
         'rubros': RubroCaja.objects.all(),
         'promociones': Promocion.objects.all(),
+    })
+
+
+@login_required(login_url='login')
+def articulos_precios(request):
+    if not request.user.is_staff:
+        return redirect('inicio')
+
+    productos = Producto.objects.select_related('categoria', 'marca').order_by('nombre')
+    busqueda = request.GET.get('q', '').strip()
+    categoria_id = request.GET.get('categoria', '').strip()
+    marca_id = request.GET.get('marca', '').strip()
+    if busqueda:
+        productos = productos.filter(
+            Q(nombre__icontains=busqueda) | Q(codigo__icontains=busqueda)
+        )
+    if categoria_id.isdigit():
+        productos = productos.filter(categoria_id=int(categoria_id))
+    if marca_id.isdigit():
+        productos = productos.filter(
+            Q(marca_id=int(marca_id)) | Q(marcas__id=int(marca_id))
+        ).distinct()
+
+    pagina = Paginator(productos, 50).get_page(request.GET.get('page'))
+    return render(request, 'custom_admin/articulos_precios.html', {
+        'pagina': pagina,
+        'busqueda': busqueda,
+        'categoria_id': categoria_id,
+        'marca_id': marca_id,
+        'categorias': Categoria.objects.order_by('nombre'),
+        'marcas': Marca.objects.order_by('nombre'),
+    })
+
+
+@login_required(login_url='login')
+def articulos_ajustar_precios(request, filtro):
+    if not request.user.is_staff:
+        return redirect('inicio')
+    if filtro not in {'rubro', 'marca'}:
+        return redirect('admin_productos')
+
+    opciones = Categoria.objects.order_by('nombre') if filtro == 'rubro' else Marca.objects.order_by('nombre')
+    etiqueta = 'rubro' if filtro == 'rubro' else 'marca'
+    opcion_id = request.POST.get('opcion_id', '') if request.method == 'POST' else request.GET.get('opcion_id', '')
+    porcentaje_texto = request.POST.get('porcentaje', '') if request.method == 'POST' else ''
+    productos = Producto.objects.none()
+    opcion = None
+
+    if opcion_id.isdigit():
+        opcion = opciones.filter(pk=int(opcion_id)).first()
+        if opcion:
+            if filtro == 'rubro':
+                productos = Producto.objects.filter(categoria=opcion)
+            else:
+                productos = Producto.objects.filter(
+                    Q(marca=opcion) | Q(marcas=opcion)
+                ).distinct()
+
+    if request.method == 'POST':
+        if not opcion:
+            messages.error(request, f'Seleccioná un {etiqueta} válido.')
+        elif request.POST.get('confirmar') != '1':
+            messages.error(request, 'Confirmá el cambio antes de aplicarlo.')
+        else:
+            try:
+                porcentaje = Decimal(porcentaje_texto.replace(',', '.'))
+            except (InvalidOperation, AttributeError):
+                messages.error(request, 'Ingresá un porcentaje válido.')
+            else:
+                if porcentaje <= Decimal('-100') or porcentaje > Decimal('500'):
+                    messages.error(request, 'El porcentaje debe ser mayor a -100 y no superar 500.')
+                elif porcentaje == 0:
+                    messages.error(request, 'El porcentaje no puede ser cero.')
+                else:
+                    factor = Decimal('1') + porcentaje / Decimal('100')
+                    with transaction.atomic():
+                        productos_bloqueados = list(
+                            productos.select_for_update().order_by('pk')
+                        )
+                        for producto in productos_bloqueados:
+                            producto.precio = (
+                                producto.precio * factor
+                            ).quantize(Decimal('0.01'), rounding=ROUND_HALF_UP)
+                        Producto.objects.bulk_update(productos_bloqueados, ['precio'])
+                    messages.success(
+                        request,
+                        f'Se ajustó el precio de {len(productos_bloqueados)} artículo(s) '
+                        f'en {porcentaje:+}% para {opcion}.',
+                    )
+
+    return render(request, 'custom_admin/articulos_ajustar_precios.html', {
+        'filtro': filtro,
+        'etiqueta': etiqueta,
+        'opciones': opciones,
+        'opcion_id': opcion_id,
+        'porcentaje': porcentaje_texto,
+        'productos': productos.select_related('categoria', 'marca').order_by('nombre')[:100],
+        'opcion': opcion,
+    })
+
+
+@login_required(login_url='login')
+def articulos_ventas_resumen(request):
+    if not request.user.is_staff:
+        return redirect('inicio')
+
+    desde_texto = request.GET.get('desde', '').strip()
+    hasta_texto = request.GET.get('hasta', '').strip()
+    desde = parse_date(desde_texto) if desde_texto else None
+    hasta = parse_date(hasta_texto) if hasta_texto else None
+    errores = []
+    if desde_texto and not desde:
+        errores.append('La fecha inicial no es válida.')
+    if hasta_texto and not hasta:
+        errores.append('La fecha final no es válida.')
+    if desde and hasta and desde > hasta:
+        errores.append('La fecha inicial no puede ser posterior a la final.')
+    for error in errores:
+        messages.error(request, error)
+
+    items = VentaItem.objects.filter(
+        venta__estado='COBRADA',
+    ).exclude(venta__tipo_comprobante__in=['PRESUPUESTO', 'NC', 'ND'])
+    if desde and not errores:
+        items = items.filter(venta__fecha__date__gte=desde)
+    if hasta and not errores:
+        items = items.filter(venta__fecha__date__lte=hasta)
+    resumen = list(
+        items.values(
+            'producto_id',
+            'producto__codigo',
+            'producto__nombre',
+        ).annotate(
+            unidades=Sum('cantidad'),
+            total=Sum('subtotal'),
+        ).order_by('-total')
+    )
+    return render(request, 'custom_admin/articulos_ventas_resumen.html', {
+        'resumen': resumen,
+        'desde': desde_texto,
+        'hasta': hasta_texto,
+        'total_vendido': sum((fila['total'] or Decimal('0')) for fila in resumen),
+    })
+
+
+@login_required(login_url='login')
+def articulos_stock_critico(request):
+    if not request.user.is_staff:
+        return redirect('inicio')
+
+    umbral_texto = request.GET.get('umbral', '2')
+    try:
+        umbral = int(umbral_texto)
+    except (TypeError, ValueError):
+        umbral = 2
+        messages.error(request, 'El umbral debe ser un número entero.')
+    if umbral < 0 or umbral > 10000:
+        umbral = 2
+        messages.error(request, 'El umbral debe estar entre 0 y 10000.')
+
+    productos = (
+        Producto.objects.select_related('categoria', 'marca')
+        .annotate(
+            stock_actual=Coalesce(
+                Sum('stock_items__stock'),
+                Value(0),
+                output_field=IntegerField(),
+            )
+        )
+        .filter(stock_actual__lte=umbral)
+        .order_by('stock_actual', 'nombre')
+    )
+    return render(request, 'custom_admin/articulos_stock_critico.html', {
+        'productos': productos,
+        'umbral': umbral,
+    })
+
+
+@login_required(login_url='login')
+def articulos_exportar(request):
+    if not request.user.is_staff:
+        return redirect('inicio')
+
+    productos = (
+        Producto.objects.select_related('categoria', 'marca')
+        .annotate(
+            stock_actual=Coalesce(
+                Sum('stock_items__stock'),
+                Value(0),
+                output_field=IntegerField(),
+            )
+        )
+        .order_by('codigo', 'nombre')
+    )
+    return workbook_response(
+        'articulos.xlsx',
+        [
+            'codigo', 'nombre', 'descripcion', 'categoria', 'marca',
+            'precio', 'costo_actual', 'stock_actual', 'esta_activo',
+        ],
+        (
+            [
+                producto.codigo or '',
+                producto.nombre,
+                producto.descripcion,
+                producto.categoria.nombre if producto.categoria else '',
+                producto.marca.nombre if producto.marca else '',
+                producto.precio,
+                producto.costo_actual,
+                producto.stock_actual,
+                producto.esta_activo,
+            ]
+            for producto in productos
+        ),
+        sheet_name='Articulos',
+    )
+
+
+@login_required(login_url='login')
+def articulos_importar(request):
+    if not request.user.is_staff:
+        return redirect('inicio')
+
+    if request.method == 'POST':
+        archivo = request.FILES.get('archivo')
+        if not archivo:
+            messages.error(request, 'Seleccioná un archivo XLSX.')
+        elif archivo.size > 5 * 1024 * 1024:
+            messages.error(request, 'El archivo no puede superar los 5 MB.')
+        elif not archivo.name.lower().endswith('.xlsx'):
+            messages.error(request, 'El formato aceptado es .xlsx.')
+        else:
+            try:
+                libro = load_workbook(archivo, read_only=True, data_only=True)
+            except (InvalidFileException, zipfile.BadZipFile):
+                messages.error(request, 'El archivo Excel está dañado o no es válido.')
+            else:
+                filas = libro.active.iter_rows(values_only=True)
+                encabezados = [
+                    str(value or '').strip().lower()
+                    for value in (next(filas, None) or [])
+                ]
+                requeridos = {'codigo', 'nombre', 'descripcion', 'precio'}
+                if not requeridos.issubset(encabezados):
+                    messages.error(
+                        request,
+                        'El Excel debe incluir codigo, nombre, descripcion y precio.',
+                    )
+                else:
+                    preparados = []
+                    errores = []
+                    codigos_vistos = set()
+                    for numero_fila, valores in enumerate(filas, start=2):
+                        if not any(value is not None and str(value).strip() for value in valores):
+                            continue
+                        fila = dict(zip(encabezados, valores))
+                        codigo = str(fila.get('codigo') or '').strip()
+                        if not codigo:
+                            errores.append(f'Fila {numero_fila}: falta el código.')
+                            continue
+                        if codigo in codigos_vistos:
+                            errores.append(f'Fila {numero_fila}: código duplicado ({codigo}).')
+                            continue
+                        codigos_vistos.add(codigo)
+
+                        producto = Producto.objects.filter(codigo=codigo).first()
+                        datos = {
+                            'codigo': codigo,
+                            'nombre': str(fila.get('nombre') or '').strip(),
+                            'descripcion': str(fila.get('descripcion') or '').strip(),
+                        }
+                        try:
+                            datos['precio'] = Decimal(str(fila.get('precio')).replace(',', '.'))
+                            if fila.get('costo_actual') not in (None, ''):
+                                datos['costo_actual'] = Decimal(
+                                    str(fila['costo_actual']).replace(',', '.')
+                                )
+                        except (InvalidOperation, ValueError):
+                            errores.append(f'Fila {numero_fila}: precio o costo inválido.')
+                            continue
+
+                        if 'categoria' in encabezados:
+                            categoria_nombre = str(fila.get('categoria') or '').strip()
+                            categoria = Categoria.objects.filter(
+                                nombre__iexact=categoria_nombre,
+                            ).first() if categoria_nombre else None
+                            if categoria_nombre and not categoria:
+                                errores.append(
+                                    f'Fila {numero_fila}: no existe la categoría "{categoria_nombre}".'
+                                )
+                                continue
+                            datos['categoria'] = categoria
+                        if 'marca' in encabezados:
+                            marca_nombre = str(fila.get('marca') or '').strip()
+                            marca = Marca.objects.filter(
+                                nombre__iexact=marca_nombre,
+                            ).first() if marca_nombre else None
+                            if marca_nombre and not marca:
+                                errores.append(
+                                    f'Fila {numero_fila}: no existe la marca "{marca_nombre}".'
+                                )
+                                continue
+                            datos['marca'] = marca
+                        if 'esta_activo' in encabezados:
+                            activo = str(fila.get('esta_activo') or '').strip().lower()
+                            if activo not in {'1', '0', 'true', 'false', 'si', 'sí', 'no'}:
+                                errores.append(
+                                    f'Fila {numero_fila}: esta_activo debe ser verdadero o falso.'
+                                )
+                                continue
+                            datos['esta_activo'] = activo in {'1', 'true', 'si', 'sí'}
+
+                        producto = producto or Producto()
+                        for campo, valor in datos.items():
+                            setattr(producto, campo, valor)
+                        try:
+                            producto.full_clean(exclude=['imagen'])
+                        except ValidationError as exc:
+                            errores.append(
+                                f'Fila {numero_fila}: {exc.messages}'
+                            )
+                            continue
+                        preparados.append(producto)
+
+                    libro.close()
+                    if not preparados and not errores:
+                        messages.error(request, 'El Excel no contiene artículos para importar.')
+                    elif errores:
+                        messages.error(
+                            request,
+                            'No se importó ningún artículo. Revisá: '
+                            + ' | '.join(errores[:5]),
+                        )
+                    else:
+                        with transaction.atomic():
+                            for producto in preparados:
+                                producto.save()
+                        messages.success(
+                            request,
+                            f'Se importaron o actualizaron {len(preparados)} artículos.',
+                        )
+
+    return render(request, 'custom_admin/articulos_importar.html')
+
+
+@login_required(login_url='login')
+def ventas_caja(request, solo_ingresos=False):
+    if not request.user.is_staff:
+        return redirect('inicio')
+
+    if request.method == 'POST' and not solo_ingresos:
+        concepto = request.POST.get('concepto', '').strip()
+        tipo = request.POST.get('tipo', '').upper()
+        medio = request.POST.get('medio_pago', '').upper()
+        try:
+            monto = Decimal(request.POST.get('monto', '').replace(',', '.'))
+        except (InvalidOperation, AttributeError):
+            monto = Decimal('0')
+        medios_validos = {value for value, _ in Venta.MEDIO_PAGO}
+        if tipo not in {'INGRESO', 'EGRESO'} or medio not in medios_validos:
+            messages.error(request, 'El tipo o medio de pago seleccionado no es válido.')
+        elif not concepto or monto <= 0 or monto.as_tuple().exponent < -2:
+            messages.error(request, 'Ingresá un concepto y un importe positivo de hasta dos decimales.')
+        else:
+            MovimientoCaja.objects.create(
+                tipo=tipo,
+                concepto=concepto[:160],
+                monto=monto,
+                medio_pago=medio,
+            )
+            messages.success(request, 'Movimiento registrado en caja.')
+            return redirect('ventas_control_caja')
+
+    desde_texto = request.GET.get('desde', '').strip()
+    hasta_texto = request.GET.get('hasta', '').strip()
+    desde = parse_date(desde_texto) if desde_texto else None
+    hasta = parse_date(hasta_texto) if hasta_texto else None
+    if desde_texto and not desde:
+        messages.error(request, 'La fecha inicial no es válida.')
+    if hasta_texto and not hasta:
+        messages.error(request, 'La fecha final no es válida.')
+    movimientos = MovimientoCaja.objects.select_related('rubro', 'venta')
+    if solo_ingresos:
+        movimientos = movimientos.filter(tipo='INGRESO')
+    if desde:
+        movimientos = movimientos.filter(fecha__date__gte=desde)
+    if hasta:
+        movimientos = movimientos.filter(fecha__date__lte=hasta)
+
+    ingresos = movimientos.filter(tipo='INGRESO').aggregate(total=Sum('monto'))['total'] or Decimal('0')
+    egresos = movimientos.filter(tipo='EGRESO').aggregate(total=Sum('monto'))['total'] or Decimal('0')
+    movimientos = movimientos.order_by('-fecha')[:300]
+    return render(request, 'custom_admin/ventas_caja.html', {
+        'movimientos': movimientos,
+        'ingresos': ingresos,
+        'egresos': egresos,
+        'saldo': ingresos - egresos,
+        'desde': desde_texto,
+        'hasta': hasta_texto,
+        'solo_ingresos': solo_ingresos,
+        'medios_pago': Venta.MEDIO_PAGO,
+    })
+
+
+@login_required(login_url='login')
+def ventas_presupuestos(request):
+    if not request.user.is_staff:
+        return redirect('inicio')
+    ventas = Venta.objects.filter(tipo_comprobante='PRESUPUESTO').select_related(
+        'cliente', 'vendedor',
+    ).order_by('-fecha')[:300]
+    return render(request, 'custom_admin/ventas_documentos.html', {
+        'titulo': 'Resumen de Presupuestos',
+        'ventas': ventas,
+        'icono': 'fa-file-alt',
+    })
+
+
+@login_required(login_url='login')
+def ventas_prefacturas(request):
+    if not request.user.is_staff:
+        return redirect('inicio')
+    ventas = Venta.objects.filter(
+        Q(estado='SUSPENDIDA') | Q(estado_fiscal='PENDIENTE_ARCA'),
+    ).select_related('cliente', 'comprobante_referencia').order_by('-fecha')[:300]
+    return render(request, 'custom_admin/ventas_documentos.html', {
+        'titulo': 'Panel de Prefacturas',
+        'ventas': ventas,
+        'icono': 'fa-file-invoice',
+    })
+
+
+@login_required(login_url='login')
+def ventas_preventa(request):
+    if not request.user.is_staff:
+        return redirect('inicio')
+    ventas = Venta.objects.filter(estado='SUSPENDIDA').select_related(
+        'cliente', 'vendedor',
+    ).order_by('-fecha')[:300]
+    return render(request, 'custom_admin/ventas_documentos.html', {
+        'titulo': 'Gestión Preventa',
+        'ventas': ventas,
+        'icono': 'fa-clipboard-list',
+    })
+
+
+@login_required(login_url='login')
+def ventas_emitir_nota(request, tipo):
+    if not request.user.is_staff:
+        return redirect('inicio')
+    tipo = tipo.upper()
+    if tipo not in {'NC', 'ND'}:
+        return redirect('ventas_panel')
+
+    comprobantes_base = Venta.objects.filter(
+        tipo_comprobante__in=['TICKET', 'FACTURA_INT'],
+        estado='COBRADA',
+    ).select_related('cliente').order_by('-fecha')
+    if request.method == 'POST':
+        comprobante = get_object_or_404(
+            comprobantes_base,
+            pk=request.POST.get('comprobante_id'),
+        )
+        motivo = request.POST.get('motivo', '').strip()
+        try:
+            importe = Decimal(request.POST.get('importe', '').replace(',', '.'))
+        except (InvalidOperation, AttributeError):
+            importe = Decimal('0')
+        if not motivo or importe <= 0 or importe.as_tuple().exponent < -2:
+            messages.error(request, 'Ingresá un motivo y un importe positivo válido.')
+        else:
+            creditos_previos = Venta.objects.filter(
+                comprobante_referencia=comprobante,
+                tipo_comprobante='NC',
+            ).exclude(estado='ANULADA').aggregate(total=Sum('total'))['total'] or Decimal('0')
+            if tipo == 'NC' and importe + creditos_previos > comprobante.total:
+                messages.error(
+                    request,
+                    'El total de las notas de crédito no puede superar el comprobante original.',
+                )
+            else:
+                with transaction.atomic():
+                    nota = Venta.objects.create(
+                        tipo_comprobante=tipo,
+                        comprobante_referencia=comprobante,
+                        detalle_comprobante=motivo[:200],
+                        cliente=comprobante.cliente,
+                        vendedor=request.user,
+                        medio_pago=comprobante.medio_pago,
+                        subtotal=importe,
+                        total=importe,
+                        estado='SUSPENDIDA',
+                        estado_fiscal='PENDIENTE_ARCA',
+                    )
+                    nota.numero = f'{tipo}-{nota.pk:06d}'
+                    nota.save(update_fields=['numero'])
+                messages.warning(
+                    request,
+                    f'{nota.get_tipo_comprobante_display()} {nota.numero} quedó como borrador. '
+                    'No tiene validez fiscal hasta obtener CAE de ARCA.',
+                )
+                return redirect('ventas_panel')
+
+    return render(request, 'custom_admin/venta_nota_form.html', {
+        'tipo': tipo,
+        'titulo': 'Emitir Nota de Crédito' if tipo == 'NC' else 'Emitir Nota de Débito',
+        'comprobantes': comprobantes_base[:300],
+    })
+
+
+@login_required(login_url='login')
+def ventas_exportar(request):
+    if not request.user.is_staff:
+        return redirect('inicio')
+    ventas = Venta.objects.select_related(
+        'cliente', 'comprobante_referencia',
+    ).order_by('fecha')
+    return workbook_response(
+        'comprobantes.xlsx',
+        [
+            'numero', 'tipo_comprobante', 'fecha', 'estado', 'total',
+            'medio_pago', 'cliente_email', 'referencia_numero', 'detalle',
+        ],
+        (
+            [
+                venta.numero,
+                venta.tipo_comprobante,
+                timezone.localtime(venta.fecha).replace(tzinfo=None),
+                venta.estado,
+                venta.total,
+                venta.medio_pago,
+                venta.cliente.email if venta.cliente else '',
+                venta.comprobante_referencia.numero if venta.comprobante_referencia else '',
+                venta.detalle_comprobante,
+            ]
+            for venta in ventas
+        ),
+        sheet_name='Comprobantes',
+    )
+
+
+@login_required(login_url='login')
+def ventas_importar(request):
+    if not request.user.is_staff:
+        return redirect('inicio')
+    if request.method == 'POST':
+        archivo = request.FILES.get('archivo')
+        if not archivo:
+            messages.error(request, 'Seleccioná un archivo XLSX.')
+        elif archivo.size > 5 * 1024 * 1024:
+            messages.error(request, 'El archivo no puede superar los 5 MB.')
+        elif not archivo.name.lower().endswith('.xlsx'):
+            messages.error(request, 'El formato aceptado es .xlsx.')
+        else:
+            try:
+                libro = load_workbook(archivo, read_only=True, data_only=True)
+            except (InvalidFileException, zipfile.BadZipFile):
+                messages.error(request, 'El archivo Excel está dañado o no es válido.')
+            else:
+                filas = libro.active.iter_rows(values_only=True)
+                encabezados = [
+                    str(value or '').strip().lower()
+                    for value in (next(filas, None) or [])
+                ]
+                requeridos = {
+                    'numero', 'tipo_comprobante', 'fecha', 'estado', 'total',
+                    'medio_pago',
+                }
+                if not requeridos.issubset(encabezados):
+                    messages.error(
+                        request,
+                        'El Excel debe incluir numero, tipo_comprobante, fecha, estado, total y medio_pago.',
+                    )
+                else:
+                    preparados = []
+                    errores = []
+                    numeros_vistos = set()
+                    tipos_validos = {value for value, _ in Venta.TIPO_COMPROBANTE}
+                    estados_validos = {'COBRADA', 'SUSPENDIDA', 'PRESUPUESTO', 'ANULADA'}
+                    medios_validos = {value for value, _ in Venta.MEDIO_PAGO}
+                    for numero_fila, valores in enumerate(filas, start=2):
+                        if not any(value is not None and str(value).strip() for value in valores):
+                            continue
+                        fila = dict(zip(encabezados, valores))
+                        numero = str(fila.get('numero') or '').strip()
+                        tipo = str(fila.get('tipo_comprobante') or '').strip().upper()
+                        estado = str(fila.get('estado') or '').strip().upper()
+                        medio = str(fila.get('medio_pago') or '').strip().upper()
+                        if not numero or numero in numeros_vistos or Venta.objects.filter(numero=numero).exists():
+                            errores.append(f'Fila {numero_fila}: número vacío o ya existente ({numero}).')
+                            continue
+                        numeros_vistos.add(numero)
+                        if tipo not in tipos_validos or estado not in estados_validos or medio not in medios_validos:
+                            errores.append(f'Fila {numero_fila}: tipo, estado o medio de pago inválido.')
+                            continue
+                        try:
+                            total = Decimal(str(fila.get('total')).replace(',', '.'))
+                        except (InvalidOperation, ValueError):
+                            errores.append(f'Fila {numero_fila}: total inválido.')
+                            continue
+                        fecha_valor = fila.get('fecha')
+                        if isinstance(fecha_valor, datetime):
+                            fecha = timezone.make_aware(fecha_valor) if timezone.is_naive(fecha_valor) else fecha_valor
+                        elif isinstance(fecha_valor, str):
+                            fecha = parse_datetime(fecha_valor)
+                            if fecha and timezone.is_naive(fecha):
+                                fecha = timezone.make_aware(fecha)
+                        else:
+                            fecha = None
+                        if total < 0 or not fecha:
+                            errores.append(f'Fila {numero_fila}: fecha inválida o total negativo.')
+                            continue
+                        email = str(fila.get('cliente_email') or '').strip()
+                        cliente = Cliente.objects.filter(email__iexact=email).first() if email else None
+                        if email and not cliente:
+                            errores.append(f'Fila {numero_fila}: no existe el cliente {email}.')
+                            continue
+                        preparados.append(Venta(
+                            numero=numero,
+                            tipo_comprobante=tipo,
+                            fecha=fecha,
+                            estado=estado,
+                            estado_fiscal='INTERNA',
+                            subtotal=total,
+                            total=total,
+                            medio_pago=medio,
+                            cliente=cliente,
+                            detalle_comprobante=str(fila.get('detalle') or '')[:200],
+                        ))
+                    libro.close()
+                    if not preparados and not errores:
+                        messages.error(request, 'El Excel no contiene comprobantes para importar.')
+                    elif errores:
+                        messages.error(
+                            request,
+                            'No se importó ningún comprobante. Revisá: '
+                            + ' | '.join(errores[:5]),
+                        )
+                    else:
+                        with transaction.atomic():
+                            for venta in preparados:
+                                venta.save()
+                        messages.success(
+                            request,
+                            f'Se importaron {len(preparados)} comprobantes históricos. '
+                            'No se modificaron stock ni caja.',
+                        )
+    return render(request, 'custom_admin/ventas_importar.html')
+
+
+@login_required(login_url='login')
+def ventas_reparto(request):
+    if not request.user.is_staff:
+        return redirect('inicio')
+    if request.method == 'POST':
+        pedido_id = request.POST.get('pedido_id')
+        estado = request.POST.get('estado_entrega')
+        if estado not in {value for value, _ in Pedido.ESTADOS_ENTREGA}:
+            messages.error(request, 'Estado de entrega inválido.')
+        else:
+            pedido = get_object_or_404(Pedido, pk=pedido_id)
+            pedido.estado_entrega = estado
+            pedido.save(update_fields=['estado_entrega'])
+            messages.success(request, f'Pedido #{pedido.pk}: estado de entrega actualizado.')
+        return redirect('ventas_reparto')
+
+    pedidos = Pedido.objects.filter(
+        estado_pago='pagado',
+    ).order_by('direccion', 'fecha_creacion')
+    return render(request, 'custom_admin/ventas_reparto.html', {
+        'pedidos': pedidos[:500],
+        'estados_entrega': Pedido.ESTADOS_ENTREGA,
+    })
+
+
+@login_required(login_url='login')
+def ventas_reparto_exportar(request):
+    if not request.user.is_staff:
+        return redirect('inicio')
+    pedidos = Pedido.objects.filter(estado_pago='pagado').order_by(
+        'direccion', 'fecha_creacion',
+    )
+    return workbook_response(
+        'reparto_pedidos.xlsx',
+        ['pedido', 'fecha', 'cliente', 'email', 'direccion', 'total', 'estado_entrega'],
+        (
+            [
+                pedido.pk,
+                timezone.localtime(pedido.fecha_creacion).replace(tzinfo=None),
+                pedido.nombre_completo,
+                pedido.email,
+                pedido.direccion,
+                pedido.total,
+                pedido.get_estado_entrega_display(),
+            ]
+            for pedido in pedidos
+        ),
+        sheet_name='Reparto',
+    )
+
+
+@login_required(login_url='login')
+def compras_documentos(request, tipo='COMPROBANTE'):
+    if not request.user.is_staff:
+        return redirect('inicio')
+    tipos_validos = {
+        'COMPROBANTE': ('Comprobantes de Compra', 'COMPROBANTE'),
+        'COMPRA_ARTICULOS': ('Compras de Artículos', 'COMPRA_ARTICULOS'),
+        'GASTO': ('Comprobantes de Gastos', 'GASTO'),
+    }
+    if tipo not in tipos_validos:
+        return redirect('compras_documentos')
+    titulo, tipo_documento = tipos_validos[tipo]
+
+    if request.method == 'POST':
+        proveedor_id = request.POST.get('proveedor_id')
+        proveedor = get_object_or_404(Proveedor, pk=proveedor_id)
+        numero = request.POST.get('numero', '').strip()
+        fecha = parse_date(request.POST.get('fecha', '').strip())
+        vencimiento = parse_date(request.POST.get('vencimiento', '').strip()) if request.POST.get('vencimiento', '').strip() else None
+        detalle = request.POST.get('detalle', '').strip()
+        try:
+            total = Decimal(request.POST.get('total', '').replace(',', '.'))
+        except (InvalidOperation, AttributeError):
+            total = Decimal('-1')
+        if not fecha or total < 0:
+            messages.error(request, 'Ingresá una fecha válida y un total positivo o cero.')
+        elif numero and DocumentoProveedor.objects.filter(proveedor=proveedor, numero=numero).exists():
+            messages.error(request, 'Ya existe un documento con ese número para el proveedor.')
+        else:
+            with transaction.atomic():
+                documento = DocumentoProveedor.objects.create(
+                    proveedor=proveedor,
+                    tipo=tipo_documento,
+                    numero=numero,
+                    fecha=fecha,
+                    vencimiento=vencimiento,
+                    detalle=detalle[:200],
+                    total=total,
+                    registrado_por=request.user,
+                )
+                if total > 0:
+                    MovimientoProveedor.objects.create(
+                        proveedor=proveedor,
+                        documento=documento,
+                        tipo='CARGO',
+                        concepto=f'{titulo} {numero or documento.pk}',
+                        monto=total,
+                    )
+                if vencimiento:
+                    VencimientoProveedor.objects.create(
+                        proveedor=proveedor,
+                        documento=documento,
+                        fecha_venc=vencimiento,
+                        concepto=f'{titulo} {numero or documento.pk}',
+                        monto=total,
+                    )
+            messages.success(request, f'Se registró {titulo[:-1].lower()} #{documento.pk}.')
+            return redirect('compras_documentos', tipo=tipo)
+
+    documentos = DocumentoProveedor.objects.select_related(
+        'proveedor', 'registrado_por',
+    ).filter(tipo=tipo_documento).order_by('-fecha', '-id')[:300]
+    return render(request, 'custom_admin/compras_documentos.html', {
+        'tipo': tipo,
+        'titulo': titulo,
+        'documentos': documentos,
+        'proveedores': Proveedor.objects.filter(activo=True).order_by('nombre'),
+    })
+
+
+@login_required(login_url='login')
+def compras_articulos(request):
+    if not request.user.is_staff:
+        return redirect('inicio')
+
+    if request.method == 'POST':
+        proveedor_id = request.POST.get('proveedor_id')
+        proveedor = get_object_or_404(Proveedor, pk=proveedor_id)
+        numero = request.POST.get('numero', '').strip()
+        fecha = parse_date(request.POST.get('fecha', '').strip())
+        vencimiento = parse_date(request.POST.get('vencimiento', '').strip()) if request.POST.get('vencimiento', '').strip() else None
+        producto_id = request.POST.get('producto_id')
+        color_id = request.POST.get('color_id')
+        talle_id = request.POST.get('talle_id')
+        try:
+            cantidad = int(request.POST.get('cantidad', ''))
+            costo = Decimal(request.POST.get('costo', '').replace(',', '.'))
+        except (TypeError, ValueError, InvalidOperation):
+            cantidad = 0
+            costo = Decimal('-1')
+        if not fecha or cantidad <= 0 or costo < 0:
+            messages.error(request, 'Completá fecha, cantidad y costo válidos.')
+        elif numero and DocumentoProveedor.objects.filter(proveedor=proveedor, numero=numero).exists():
+            messages.error(request, 'Ya existe un documento con ese número para el proveedor.')
+        else:
+            producto = get_object_or_404(Producto, pk=producto_id)
+            color = get_object_or_404(Color, pk=color_id)
+            talle = get_object_or_404(Talle, pk=talle_id)
+            subtotal = (costo * cantidad).quantize(Decimal('0.01'), rounding=ROUND_HALF_UP)
+            with transaction.atomic():
+                documento = DocumentoProveedor.objects.create(
+                    proveedor=proveedor,
+                    tipo='COMPRA_ARTICULOS',
+                    numero=numero,
+                    fecha=fecha,
+                    vencimiento=vencimiento,
+                    detalle='Compra de artículos',
+                    total=subtotal,
+                    registrado_por=request.user,
+                )
+                DocumentoProveedorItem.objects.create(
+                    documento=documento,
+                    producto=producto,
+                    color=color,
+                    talle=talle,
+                    cantidad=cantidad,
+                    costo_unitario=costo,
+                    subtotal=subtotal,
+                )
+                stock = ProductoStock.objects.select_for_update().filter(
+                    producto=producto,
+                    color=color,
+                    talle=talle,
+                ).first()
+                if stock:
+                    stock.stock += cantidad
+                    stock.save(update_fields=['stock'])
+                else:
+                    ProductoStock.objects.create(
+                        producto=producto,
+                        color=color,
+                        talle=talle,
+                        stock=cantidad,
+                    )
+                producto.costo_actual = costo
+                producto.save(update_fields=['costo_actual'])
+                MovimientoStock.objects.create(
+                    producto_codigo=producto.codigo or '',
+                    color_nombre=color.nombre,
+                    talle_abbr=talle.abbreviation or talle.nombre,
+                    delta=cantidad,
+                    motivo=f'Compra proveedor {proveedor.nombre}',
+                    origen='web',
+                    sincronizado=True,
+                )
+                MovimientoProveedor.objects.create(
+                    proveedor=proveedor,
+                    documento=documento,
+                    tipo='CARGO',
+                    concepto=f'Compra de artículos {numero or documento.pk}',
+                    monto=subtotal,
+                )
+                if vencimiento:
+                    VencimientoProveedor.objects.create(
+                        proveedor=proveedor,
+                        documento=documento,
+                        fecha_venc=vencimiento,
+                        concepto=f'Compra de artículos {numero or documento.pk}',
+                        monto=subtotal,
+                    )
+            messages.success(request, f'Se registró la compra y se sumaron {cantidad} unidades.')
+            return redirect('compras_articulos')
+
+    documentos = DocumentoProveedor.objects.select_related(
+        'proveedor',
+    ).filter(tipo='COMPRA_ARTICULOS').prefetch_related(
+        'items__producto', 'items__color', 'items__talle',
+    ).order_by('-fecha', '-id')[:300]
+    return render(request, 'custom_admin/compras_articulos.html', {
+        'documentos': documentos,
+        'proveedores': Proveedor.objects.filter(activo=True).order_by('nombre'),
+        'productos': Producto.objects.filter(esta_activo=True).order_by('nombre'),
+        'colores': Color.objects.filter(esta_activo=True).order_by('nombre'),
+        'talles': Talle.objects.filter(esta_activo=True).order_by('nombre'),
+    })
+
+
+@login_required(login_url='login')
+def compras_resumen(request):
+    if not request.user.is_staff:
+        return redirect('inicio')
+    desde = parse_date(request.GET.get('desde', '').strip()) if request.GET.get('desde', '').strip() else None
+    hasta = parse_date(request.GET.get('hasta', '').strip()) if request.GET.get('hasta', '').strip() else None
+    documentos = DocumentoProveedor.objects.select_related('proveedor', 'registrado_por')
+    if desde:
+        documentos = documentos.filter(fecha__gte=desde)
+    if hasta:
+        documentos = documentos.filter(fecha__lte=hasta)
+    documentos = documentos.order_by('-fecha', '-id')[:500]
+    totales = DocumentoProveedor.objects.all()
+    if desde:
+        totales = totales.filter(fecha__gte=desde)
+    if hasta:
+        totales = totales.filter(fecha__lte=hasta)
+    totales = totales.values('tipo').annotate(total=Sum('total'))
+    return render(request, 'custom_admin/compras_resumen.html', {
+        'documentos': documentos,
+        'totales': totales,
+        'desde': request.GET.get('desde', ''),
+        'hasta': request.GET.get('hasta', ''),
+        'total_general': sum((row['total'] or Decimal('0')) for row in totales),
+    })
+
+
+@login_required(login_url='login')
+def compras_saldos(request):
+    if not request.user.is_staff:
+        return redirect('inicio')
+
+    if request.method == 'POST':
+        proveedor_id = request.POST.get('proveedor_id')
+        try:
+            monto = Decimal(request.POST.get('monto', '').replace(',', '.'))
+        except (InvalidOperation, AttributeError):
+            monto = Decimal('-1')
+        proveedor = get_object_or_404(Proveedor, pk=proveedor_id)
+        cargos = MovimientoProveedor.objects.filter(proveedor=proveedor, tipo='CARGO').aggregate(total=Sum('monto'))['total'] or Decimal('0')
+        pagos = MovimientoProveedor.objects.filter(proveedor=proveedor, tipo='PAGO').aggregate(total=Sum('monto'))['total'] or Decimal('0')
+        saldo = cargos - pagos
+        if monto <= 0 or monto.as_tuple().exponent < -2 or monto > saldo:
+            messages.error(request, f'El pago debe ser positivo y no superar el saldo (${saldo:.2f}).')
+        else:
+            MovimientoProveedor.objects.create(
+                proveedor=proveedor,
+                tipo='PAGO',
+                concepto=request.POST.get('concepto', '').strip()[:160] or 'Pago a proveedor',
+                monto=monto,
+            )
+            messages.success(request, 'Pago registrado en la cuenta del proveedor.')
+        return redirect('compras_saldos')
+
+    proveedores = []
+    for proveedor in Proveedor.objects.filter(activo=True).order_by('nombre'):
+        cargos = MovimientoProveedor.objects.filter(proveedor=proveedor, tipo='CARGO').aggregate(total=Sum('monto'))['total'] or Decimal('0')
+        pagos = MovimientoProveedor.objects.filter(proveedor=proveedor, tipo='PAGO').aggregate(total=Sum('monto'))['total'] or Decimal('0')
+        proveedor.saldo_actual = cargos - pagos
+        proveedores.append(proveedor)
+    return render(request, 'custom_admin/compras_saldos.html', {'proveedores': proveedores})
+
+
+@login_required(login_url='login')
+def compras_exportar(request):
+    if not request.user.is_staff:
+        return redirect('inicio')
+    documentos = DocumentoProveedor.objects.select_related('proveedor').order_by('fecha', 'proveedor__nombre')
+    return workbook_response(
+        'comprobantes_compra.xlsx',
+        ['tipo', 'numero', 'fecha', 'vencimiento', 'proveedor', 'detalle', 'total'],
+        (
+            [
+                documento.get_tipo_display(),
+                documento.numero,
+                documento.fecha,
+                documento.vencimiento,
+                documento.proveedor.nombre,
+                documento.detalle,
+                documento.total,
+            ]
+            for documento in documentos
+        ),
+        sheet_name='Compras',
+    )
+
+
+@login_required(login_url='login')
+def mercadopago_operaciones(request):
+    if not request.user.is_staff:
+        return redirect('inicio')
+
+    if request.method == 'POST':
+        if not settings.MERCADO_PAGO_ACCESS_TOKEN:
+            messages.error(request, 'Mercado Pago no está configurado en el servidor.')
+            return redirect('mercadopago_operaciones')
+        if request.POST.get('confirmar') != '1':
+            messages.error(request, 'Confirmá expresamente el reintegro solicitado.')
+            return redirect('mercadopago_operaciones')
+        try:
+            venta_pago_id = int(request.POST.get('venta_pago_id', ''))
+            monto = Decimal(request.POST.get('monto', '').replace(',', '.'))
+        except (TypeError, ValueError, InvalidOperation, AttributeError):
+            messages.error(request, 'El pago o importe indicado no es válido.')
+            return redirect('mercadopago_operaciones')
+        reintegro = None
+        with transaction.atomic():
+            pago = get_object_or_404(
+                VentaPago.objects.select_for_update().select_related('venta'),
+                pk=venta_pago_id,
+            )
+            if pago.medio_pago not in {'MP', 'QR', 'DEBITO', 'CREDITO'} or not pago.external_payment_id.isdigit():
+                messages.error(request, 'Este pago no tiene un identificador externo reintegrable.')
+                return redirect('mercadopago_operaciones')
+            reintegros = ReintegroMercadoPago.objects.filter(venta_pago=pago)
+            if reintegros.filter(estado='PENDIENTE').exists():
+                messages.error(
+                    request,
+                    'Hay un reintegro pendiente de conciliación para este pago. '
+                    'Verificá Mercado Pago antes de solicitar otro.',
+                )
+                return redirect('mercadopago_operaciones')
+            ya_reintegrado = reintegros.filter(estado='APROBADO').aggregate(
+                total=Sum('monto'),
+            )['total'] or Decimal('0')
+            disponible = pago.monto - ya_reintegrado
+            if monto <= 0 or monto.as_tuple().exponent < -2 or monto > disponible:
+                messages.error(
+                    request,
+                    f'El importe debe ser positivo y no superar el disponible (${disponible:.2f}).',
+                )
+                return redirect('mercadopago_operaciones')
+            reintegro = ReintegroMercadoPago.objects.create(
+                venta_pago=pago,
+                solicitado_por=request.user,
+                monto=monto,
+                estado='PENDIENTE',
+            )
+
+        try:
+            resultado = MercadoPagoService().reintegrar_pago(
+                pago.external_payment_id,
+                reintegro.monto,
+                reintegro.external_id,
+            )
+        except (ValueError, RequestException) as exc:
+            reintegro.detalle = str(exc)[:240]
+            reintegro.save(update_fields=['detalle'])
+            messages.error(
+                request,
+                'No se pudo confirmar la respuesta de Mercado Pago. El reintegro quedó '
+                'pendiente de conciliación; verificá la operación antes de reintentar.',
+            )
+        else:
+            estado_mp = str(resultado.get('status') or '').lower()
+            if estado_mp in {'approved', 'processed'}:
+                reintegro.estado = 'APROBADO'
+            elif estado_mp == 'rejected':
+                reintegro.estado = 'RECHAZADO'
+            reintegro.external_refund_id = str(resultado.get('id') or '')[:50]
+            reintegro.detalle = estado_mp[:240]
+            reintegro.save(update_fields=['estado', 'external_refund_id', 'detalle'])
+            if reintegro.estado == 'APROBADO':
+                messages.success(request, 'Mercado Pago confirmó el reintegro.')
+            elif reintegro.estado == 'RECHAZADO':
+                messages.error(request, 'Mercado Pago rechazó el reintegro.')
+            else:
+                messages.warning(request, 'El reintegro está pendiente de confirmación en Mercado Pago.')
+        return redirect('mercadopago_operaciones')
+
+    desde_texto = request.GET.get('desde', '').strip()
+    hasta_texto = request.GET.get('hasta', '').strip()
+    hoy = timezone.localdate()
+    desde = parse_date(desde_texto) if desde_texto else hoy - timedelta(days=7)
+    hasta = parse_date(hasta_texto) if hasta_texto else hoy
+    pagos_mp = list(
+        VentaPago.objects.filter(
+            medio_pago__in=['MP', 'QR', 'DEBITO', 'CREDITO'],
+            venta__estado='COBRADA',
+            fecha__date__gte=desde,
+            fecha__date__lte=hasta,
+        ).select_related('venta', 'venta__cliente').prefetch_related('reintegros').order_by('-fecha')[:200]
+    )
+    for pago in pagos_mp:
+        reintegros = list(pago.reintegros.all())
+        pago.reintegrado = sum(
+            (r.monto for r in reintegros if r.estado == 'APROBADO'),
+            Decimal('0'),
+        )
+        pago.reintegro_pendiente = any(r.estado == 'PENDIENTE' for r in reintegros)
+        pago.disponible = max(Decimal('0'), pago.monto - pago.reintegrado)
+
+    operaciones = []
+    api_error = ''
+    if not settings.MERCADO_PAGO_ACCESS_TOKEN:
+        api_error = 'Mercado Pago no está configurado en el servidor.'
+    elif desde and hasta and desde <= hasta:
+        inicio = timezone.make_aware(datetime.combine(desde, time.min)).isoformat()
+        fin = timezone.make_aware(datetime.combine(hasta, time.max)).isoformat()
+        try:
+            respuesta = MercadoPagoService().buscar_pagos(inicio, fin)
+        except (ValueError, RequestException) as exc:
+            api_error = str(exc)
+        else:
+            resultados = respuesta.get('results')
+            if isinstance(resultados, list):
+                operaciones = [
+                    {
+                        'id': str(item.get('id', '')),
+                        'estado': str(item.get('status', '')),
+                        'fecha': str(item.get('date_created', '')),
+                        'importe': item.get('transaction_amount', ''),
+                        'moneda': str(item.get('currency_id', '')),
+                        'medio': str(item.get('payment_method_id', '')),
+                        'referencia': str(item.get('external_reference', '')),
+                    }
+                    for item in resultados
+                    if isinstance(item, dict)
+                ]
+            else:
+                api_error = 'Mercado Pago devolvió una lista de operaciones inválida.'
+
+    return render(request, 'custom_admin/mercadopago_operaciones.html', {
+        'pagos': pagos_mp,
+        'operaciones': operaciones,
+        'api_error': api_error,
+        'desde': desde_texto or desde.isoformat(),
+        'hasta': hasta_texto or hasta.isoformat(),
     })

@@ -476,6 +476,7 @@ def api_cobrar_tarjeta_mercado_pago(request):
                 estado='COBRADA',
                 origen_stock='web',
                 external_id=external_reference,
+                external_payment_id=str(payment.get('id') or ''),
             )
     except PosValidationError as exc:
         return JsonResponse({'ok': False, 'error': str(exc)}, status=400)
@@ -692,6 +693,7 @@ def api_confirmar_pago_qr(request):
                 estado='COBRADA',
                 origen_stock='web',
                 external_id=external_reference,
+                external_payment_id=str(approved_payment.get('id') or ''),
             )
     except PosValidationError as exc:
         return JsonResponse({'ok': False, 'error': str(exc)}, status=409)
@@ -914,6 +916,7 @@ def api_confirmar_pago_mercado_pago(request):
                 estado='COBRADA',
                 origen_stock='web',
                 external_id=external_reference,
+                external_payment_id=payment_id,
             )
     except PosValidationError as exc:
         return JsonResponse({'ok': False, 'error': str(exc)}, status=409)

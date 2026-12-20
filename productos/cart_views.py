@@ -4,6 +4,8 @@ from django.contrib import messages
 from django.views.decorators.http import require_POST
 from .models import Carrito, CarritoItem, Producto, Color, Talle, ProductoStock, Pedido, PedidoItem, Cupon
 import json
+from decimal import Decimal, InvalidOperation
+from urllib.parse import urlsplit
 from django.core.mail import EmailMultiAlternatives
 from django.template.loader import render_to_string
 from django.utils.html import strip_tags
@@ -41,12 +43,26 @@ def get_cart_data(request):
             'subtotal': str(item.get_subtotal()),
             'stock_disponible': item.get_stock_disponible()
         })
-    
+
     return JsonResponse({
         'items': items,
         'cantidad_total': carrito.get_cantidad_total(),
         'total': str(carrito.get_total())
     })
+
+def _pago_coincide_con_carrito(pago, carrito):
+    try:
+        importe = Decimal(str(pago.get('transaction_amount'))).quantize(
+            Decimal('0.01')
+        )
+    except (InvalidOperation, TypeError):
+        return False
+
+    total_carrito = Decimal(str(carrito.get_total())).quantize(Decimal('0.01'))
+    return (
+        str(pago.get('external_reference', '')) == str(carrito.pk)
+        and importe == total_carrito
+    )
 
 @require_POST
 def agregar_al_carrito(request):
@@ -239,9 +255,14 @@ def checkout_view(request):
         'cliente': cliente,
         'direccion': direccion,
         'total': carrito.get_total(),
-        'MERCADO_PAGO_PUBLIC_KEY': settings.MERCADO_PAGO_PUBLIC_KEY
+        'MERCADO_PAGO_PUBLIC_KEY': settings.MERCADO_PAGO_PUBLIC_KEY,
+        'MERCADO_PAGO_CONFIGURADO': bool(
+            settings.MERCADO_PAGO_PUBLIC_KEY
+            and settings.MERCADO_PAGO_ACCESS_TOKEN
+        ),
     })
 
+@require_POST
 @login_required(login_url='login_cliente')
 def iniciar_pago_mercadopago(request):
     """Crea una preferencia de Mercado Pago y redirige al usuario"""
@@ -254,19 +275,32 @@ def iniciar_pago_mercadopago(request):
             
         mp_service = MercadoPagoService()
         
-        # Construir URLs de retorno
-        success_url = request.build_absolute_uri(reverse('pago_exitoso'))
-        failure_url = request.build_absolute_uri(reverse('pago_fallido'))
-        pending_url = request.build_absolute_uri(reverse('pago_pendiente'))
-        
-        base_url = request.build_absolute_uri('/')
+        # Mercado Pago necesita URLs HTTPS públicas para las devoluciones.
+        site_url = (
+            settings.SITE_URL.strip().rstrip('/')
+            or request.build_absolute_uri('/').rstrip('/')
+        )
+        parsed_site_url = urlsplit(site_url)
+        if parsed_site_url.scheme != 'https' or not parsed_site_url.netloc:
+            return JsonResponse({
+                "success": False,
+                "message": (
+                    "Configurá SITE_URL con la URL pública HTTPS del sitio "
+                    "(por ejemplo, https://tudominio.com)."
+                ),
+            }, status=400)
+
+        success_url = f'{site_url}{reverse("pago_exitoso")}'
+        failure_url = f'{site_url}{reverse("pago_fallido")}'
+        pending_url = f'{site_url}{reverse("pago_pendiente")}'
+
         preference = mp_service.crear_preferencia(
             carrito, 
             items, 
             success_url, 
             failure_url, 
             pending_url,
-            base_url=base_url
+            base_url=f'{site_url}/',
         )
         
         return JsonResponse({
@@ -286,10 +320,15 @@ def procesar_pago_tarjeta(request):
     try:
         data = json.loads(request.body)
         carrito = get_or_create_cart(request)
+        if not carrito.items.exists():
+            return JsonResponse(
+                {"success": False, "message": "El carrito está vacío"},
+                status=400,
+            )
         
         # Preparar los datos para la API de Mercado Pago
         payment_data = {
-            "transaction_amount": float(data.get("transaction_amount")),
+            "transaction_amount": float(carrito.get_total()),
             "token": data.get("token"),
             "description": f"Compra en Carlo Magno - Carrito #{carrito.id}",
             "installments": int(data.get("installments")),
@@ -308,12 +347,21 @@ def procesar_pago_tarjeta(request):
         
         # Si el pago fue aprobado
         if result.get("status") == "approved":
+            payment_id = str(result.get("id", ''))
+            if (
+                not payment_id.isdigit()
+                or not _pago_coincide_con_carrito(result, carrito)
+            ):
+                return JsonResponse({
+                    "success": False,
+                    "message": "No se pudo validar la confirmación del pago.",
+                }, status=400)
             finalizar_compra_y_crear_pedido(
                 request, 
                 carrito, 
-                float(data.get("transaction_amount")),
+                carrito.get_total(),
                 email=data.get("payer", {}).get("email"),
-                mercadopago_id=str(result.get("id"))
+                mercadopago_id=payment_id
             )
             return JsonResponse({"success": True})
         else:
@@ -394,11 +442,42 @@ def finalizar_compra_y_crear_pedido(request, carrito, total, email=None, nombre=
 def pago_exitoso(request):
     """Vista de retorno para pagos exitosos (MercadoPago Redirect)"""
     carrito = get_or_create_cart(request)
-    mp_id = request.GET.get('payment_id')
-    
-    # Solo procesamos si el carrito tiene items (para evitar duplicados al recargar)
-    if carrito.items.exists():
-        finalizar_compra_y_crear_pedido(request, carrito, carrito.get_total(), mercadopago_id=mp_id)
+    mp_id = request.GET.get('payment_id') or request.GET.get('collection_id')
+
+    if not mp_id or not mp_id.isdigit():
+        return redirect('pago_fallido')
+
+    pago = MercadoPagoService().obtener_pago(mp_id)
+    if pago.get('status') in ('pending', 'in_process'):
+        return redirect('pago_pendiente')
+    if pago.get('status') != 'approved':
+        return redirect('pago_fallido')
+
+    pedido_existente = Pedido.objects.filter(
+        mercadopago_id=mp_id,
+        estado_pago='pagado',
+    ).first()
+    if pedido_existente:
+        try:
+            importe_pago = Decimal(str(pago.get('transaction_amount'))).quantize(
+                Decimal('0.01')
+            )
+        except (InvalidOperation, TypeError):
+            return redirect('pago_fallido')
+        if importe_pago != pedido_existente.total:
+            return redirect('pago_fallido')
+    else:
+        if (
+            not carrito.items.exists()
+            or not _pago_coincide_con_carrito(pago, carrito)
+        ):
+            return redirect('pago_fallido')
+        finalizar_compra_y_crear_pedido(
+            request,
+            carrito,
+            carrito.get_total(),
+            mercadopago_id=mp_id,
+        )
     
     return render(request, 'pago_exitoso.html')
 

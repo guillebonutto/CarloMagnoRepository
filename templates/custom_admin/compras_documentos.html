@@ -1,0 +1,22 @@
+{% extends 'custom_admin/base.html' %}
+{% block title %}{{ titulo }} - Carlo Magno{% endblock %}
+{% block content %}
+<div class="container-fluid py-4">
+  <h2 class="mb-4"><i class="fas fa-truck me-2"></i>{{ titulo }}</h2>
+  <div class="card mb-4"><div class="card-header">Registrar documento</div><div class="card-body">
+    <form method="post" class="row g-2">{% csrf_token %}
+      <div class="col-md-3"><select class="form-select" name="proveedor_id" required><option value="">Proveedor</option>{% for proveedor in proveedores %}<option value="{{ proveedor.pk }}">{{ proveedor.nombre }}</option>{% endfor %}</select></div>
+      <div class="col-md-2"><input class="form-control" name="numero" maxlength="60" placeholder="Número"></div>
+      <div class="col-md-2"><input class="form-control" type="date" name="fecha" required></div>
+      <div class="col-md-2"><input class="form-control" type="date" name="vencimiento"></div>
+      <div class="col-md-2"><input class="form-control" type="number" name="total" min="0" step="0.01" placeholder="Total" required></div>
+      <div class="col-md-12"><input class="form-control" name="detalle" maxlength="200" placeholder="Detalle"></div>
+      <div class="col-12"><button class="btn btn-primary">Registrar</button></div>
+    </form>
+  </div></div>
+  <div class="card"><div class="table-responsive"><table class="table table-hover mb-0">
+    <thead><tr><th>Fecha</th><th>Proveedor</th><th>Número</th><th>Vencimiento</th><th>Detalle</th><th class="text-end">Total</th></tr></thead>
+    <tbody>{% for documento in documentos %}<tr><td>{{ documento.fecha|date:"d/m/Y" }}</td><td>{{ documento.proveedor.nombre }}</td><td>{{ documento.numero|default:"-" }}</td><td>{{ documento.vencimiento|date:"d/m/Y"|default:"-" }}</td><td>{{ documento.detalle|default:"-" }}</td><td class="text-end">${{ documento.total|floatformat:2 }}</td></tr>{% empty %}<tr><td colspan="6" class="text-center text-muted py-4">No hay documentos registrados.</td></tr>{% endfor %}</tbody>
+  </table></div></div>
+</div>
+{% endblock %}

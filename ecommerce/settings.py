@@ -173,6 +173,7 @@ DEFAULT_AUTO_FIELD = 'django.db.models.BigAutoField'
 MERCADO_PAGO_PUBLIC_KEY = os.environ.get('MERCADO_PAGO_PUBLIC_KEY', '')
 MERCADO_PAGO_ACCESS_TOKEN = os.environ.get('MERCADO_PAGO_ACCESS_TOKEN', '')
 MERCADO_PAGO_POS_ID = os.environ.get('MERCADO_PAGO_POS_ID', '')
+SITE_URL = os.environ.get('SITE_URL', '').strip().rstrip('/')
 
 # Wavespeed AI
 WAVESPEED_API_TOKEN = os.environ.get('WAVESPEED_API_TOKEN', '')
