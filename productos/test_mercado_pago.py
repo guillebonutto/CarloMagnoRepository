@@ -12,6 +12,7 @@ from .models import (
     Color,
     Pedido,
     Producto,
+    ProductoStock,
     Talle,
 )
 
@@ -32,6 +33,12 @@ class MercadoPagoCheckoutTests(TestCase):
         )
         self.color = Color.objects.create(nombre='Negro')
         self.talle = Talle.objects.create(nombre='Mediano', abbreviation='M')
+        self.stock = ProductoStock.objects.create(
+            producto=self.producto,
+            color=self.color,
+            talle=self.talle,
+            stock=5,
+        )
         self.carrito = Carrito.objects.create(usuario=self.user)
         CarritoItem.objects.create(
             carrito=self.carrito,
@@ -128,6 +135,31 @@ class MercadoPagoCheckoutTests(TestCase):
         )
         self.assertEqual(payment_data['transaction_amount'], 1250.0)
         self.assertEqual(Pedido.objects.get().total, Decimal('1250.00'))
+        self.stock.refresh_from_db()
+        self.assertEqual(self.stock.stock, 4)
+
+    @patch('productos.cart_views.MercadoPagoService')
+    def test_card_payment_is_not_submitted_when_stock_is_insufficient(
+        self,
+        service_class,
+    ):
+        self.stock.stock = 0
+        self.stock.save(update_fields=['stock'])
+
+        response = self.client.post(
+            reverse('procesar_pago_tarjeta'),
+            data=json.dumps({
+                'token': 'card-token',
+                'installments': 1,
+                'payment_method_id': 'visa',
+                'payer': {'email': self.user.email},
+            }),
+            content_type='application/json',
+        )
+
+        self.assertEqual(response.status_code, 409)
+        service_class.return_value.procesar_pago_tarjeta.assert_not_called()
+        self.assertFalse(Pedido.objects.exists())
 
     @patch('productos.cart_views.MercadoPagoService')
     def test_return_marks_order_paid_only_for_matching_approved_payment(
@@ -170,3 +202,5 @@ class MercadoPagoCheckoutTests(TestCase):
         self.assertEqual(second_response.status_code, 200)
         self.assertEqual(Pedido.objects.count(), 1)
         self.assertFalse(self.carrito.items.exists())
+        self.stock.refresh_from_db()
+        self.assertEqual(self.stock.stock, 4)

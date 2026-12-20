@@ -1751,8 +1751,8 @@ static void Checkout(const std::string& estado) {
     double recibido = 0;
     double vuelto = 0;
     if (estado == "COBRADA" && g_tipo != "PRESUPUESTO") {
-        if (g_pago == "CREDITO" || g_pago == "DEBITO" || g_pago == "MP") {
-            Notify("No se registró la venta: tarjeta y QR requieren una aprobación de la pasarela, que aún no está integrada en este ejecutable.", "warn");
+        if (g_pago == "CREDITO" || g_pago == "DEBITO") {
+            Notify("No se registró la venta: las tarjetas requieren una aprobación de la pasarela, que aún no está integrada en este ejecutable.", "warn");
             return;
         }
         if (g_pago == "EFECTIVO" && total > 0) {
@@ -2697,10 +2697,10 @@ static void UiDrawTotals(HDC dc, RECT card) {
     y += 94;
     UiText(dc, UiR(body.left + 4, y, body.right - 4, y + 18), L"FORMA DE PAGO PRINCIPAL", g_fSmall, CLR_MUTED);
     y += 20;
-    const char* pays[5] = { "EFECTIVO", "CREDITO", "DEBITO", "MP", "CTA_CTE" };
-    const wchar_t* payLabels[5] = { L"[1] Efectivo", L"[2] Crédito", L"[3] Débito", L"[4] QR", L"[5] Cta. Cte." };
+    const char* pays[4] = { "EFECTIVO", "CREDITO", "DEBITO", "CTA_CTE" };
+    const wchar_t* payLabels[4] = { L"[1] Efectivo", L"[2] Crédito", L"[3] Débito", L"[4] Cta. Cte." };
     int bw = (body.right - body.left - 12) / 3;
-    for (int i = 0; i < 5; ++i) {
+    for (int i = 0; i < 4; ++i) {
         RECT b = UiR(body.left + (i % 3) * (bw + 6), y + (i / 3) * 38,
                      body.left + (i % 3) * (bw + 6) + bw, y + (i / 3) * 38 + 34);
         bool on = g_pago == pays[i];
@@ -6192,14 +6192,14 @@ static void UiDispatch(int id, int data) {
     if (id >= HIT_PRODUCT_BASE && id < HIT_PRODUCT_BASE + 400) { SelectProduct(data); return; }
     if (id >= HIT_CART_MINUS_BASE && id < HIT_CART_MINUS_BASE + 60) { ChangeCartQty((size_t)(id - HIT_CART_MINUS_BASE), -1); return; }
     if (id >= HIT_CART_PLUS_BASE && id < HIT_CART_PLUS_BASE + 60) { ChangeCartQty((size_t)(id - HIT_CART_PLUS_BASE), 1); return; }
-    if (id >= HIT_PAY_BASE && id < HIT_PAY_BASE + 5) {
-        const char* pays[5] = { "EFECTIVO", "CREDITO", "DEBITO", "MP", "CTA_CTE" };
+    if (id >= HIT_PAY_BASE && id < HIT_PAY_BASE + 4) {
+        const char* pays[4] = { "EFECTIVO", "CREDITO", "DEBITO", "CTA_CTE" };
         int payment = id - HIT_PAY_BASE;
         g_pago = pays[payment];
         if (payment != 0 && g_focusEdit == HIT_EDIT_RECIBIDO) g_focusEdit = 0;
         PushState();
-        if (payment >= 1 && payment <= 3)
-            Notify("La pasarela de tarjeta/QR no está integrada en este ejecutable; al cobrar, la venta no se marcará como pagada.", "warn");
+        if (payment >= 1 && payment <= 2)
+            Notify("La pasarela de tarjeta no está integrada en este ejecutable; al cobrar, la venta no se marcará como pagada.", "warn");
         return;
     }
     if (id >= HIT_CLIENT_ASSIGN_BASE && id < HIT_CLIENT_ASSIGN_BASE + 200) {

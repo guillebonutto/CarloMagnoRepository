@@ -343,7 +343,7 @@ class CarloMagnoERP(BaseWindow):
         self.pos_tipo_cb.pack(fill='x', pady=(2, 8))
 
         tk.Label(right, text='Medio de Pago Principal:', bg='#ffffff', font=('Segoe UI', 9)).pack(anchor='w')
-        self.pos_pago_cb = ttk.Combobox(right, values=['EFECTIVO', 'DEBITO', 'CREDITO', 'TRANSFERENCIA', 'MP', 'CTA_CTE'], state='readonly')
+        self.pos_pago_cb = ttk.Combobox(right, values=['EFECTIVO', 'DEBITO', 'CREDITO', 'TRANSFERENCIA', 'CTA_CTE'], state='readonly')
         self.pos_pago_cb.set('EFECTIVO')
         self.pos_pago_cb.pack(fill='x', pady=(2, 8))
 

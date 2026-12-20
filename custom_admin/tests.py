@@ -1354,6 +1354,8 @@ class PosPaymentTests(TestCase):
         )
         self.assertEqual(preference_args[0], Decimal('125.00'))
         self.assertIn('Producto POS', preference_args[2])
+        self.assertIn('Color: Negro POS', preference_args[2])
+        self.assertIn('Talle: M', preference_args[2])
         self.assertIn(external_reference, preference_args[3])
         mercado_pago_service.return_value.obtener_pago.return_value = {
             'status': 'approved',

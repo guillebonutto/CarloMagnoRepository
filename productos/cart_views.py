@@ -11,6 +11,7 @@ from django.template.loader import render_to_string
 from django.utils.html import strip_tags
 from django.conf import settings
 from django.contrib.auth.decorators import login_required
+from django.db import transaction
 
 def get_or_create_cart(request):
     """Obtiene o crea un carrito para el usuario actual"""
@@ -63,6 +64,22 @@ def _pago_coincide_con_carrito(pago, carrito):
         str(pago.get('external_reference', '')) == str(carrito.pk)
         and importe == total_carrito
     )
+
+
+def _validar_stock_carrito(carrito):
+    for item in carrito.items.select_related('producto', 'color', 'talle'):
+        stock = ProductoStock.objects.filter(
+            producto=item.producto,
+            color=item.color,
+            talle=item.talle,
+        ).values_list('stock', flat=True).first()
+        if stock is None or stock < item.cantidad:
+            return False, (
+                f"Stock insuficiente para {item.producto.nombre} "
+                f"({item.color.nombre}, {item.talle.abbreviation})."
+            )
+    return True, ''
+
 
 @require_POST
 def agregar_al_carrito(request):
@@ -272,6 +289,13 @@ def iniciar_pago_mercadopago(request):
         
         if not items:
             return JsonResponse({"success": False, "message": "El carrito está vacío"}, status=400)
+
+        stock_disponible, mensaje_stock = _validar_stock_carrito(carrito)
+        if not stock_disponible:
+            return JsonResponse(
+                {"success": False, "message": mensaje_stock},
+                status=409,
+            )
             
         mp_service = MercadoPagoService()
         
@@ -324,6 +348,12 @@ def procesar_pago_tarjeta(request):
             return JsonResponse(
                 {"success": False, "message": "El carrito está vacío"},
                 status=400,
+            )
+        stock_disponible, mensaje_stock = _validar_stock_carrito(carrito)
+        if not stock_disponible:
+            return JsonResponse(
+                {"success": False, "message": mensaje_stock},
+                status=409,
             )
         
         # Preparar los datos para la API de Mercado Pago
@@ -391,6 +421,7 @@ def enviar_email_pedido(pedido):
         print(f"Error enviando email: {e}")
         return False
 
+@transaction.atomic
 def finalizar_compra_y_crear_pedido(request, carrito, total, email=None, nombre=None, direccion=None, mercadopago_id=None):
     """Lógica central para convertir carrito en pedido"""
     # Si no vienen datos, intentamos sacarlos del usuario o sesión
@@ -399,6 +430,22 @@ def finalizar_compra_y_crear_pedido(request, carrito, total, email=None, nombre=
         nombre = f"{request.user.first_name} {request.user.last_name}"
         # Aquí podrías buscar la dirección predeterminada del cliente
         direccion = "Dirección registrada en perfil"
+
+    carrito_items = list(
+        carrito.items.select_related('producto', 'color', 'talle').order_by('pk')
+    )
+    stocks = {}
+    for item in carrito_items:
+        stock_obj = ProductoStock.objects.select_for_update().filter(
+            producto=item.producto,
+            color=item.color,
+            talle=item.talle,
+        ).first()
+        if stock_obj is None or stock_obj.stock < item.cantidad:
+            raise ValueError(
+                f"No hay stock suficiente para confirmar {item.producto.nombre}."
+            )
+        stocks[item.pk] = stock_obj
 
     # Crear el pedido
     pedido = Pedido.objects.create(
@@ -412,7 +459,7 @@ def finalizar_compra_y_crear_pedido(request, carrito, total, email=None, nombre=
     )
 
     # Mover items del carrito al pedido
-    for item in carrito.items.all():
+    for item in carrito_items:
         PedidoItem.objects.create(
             pedido=pedido,
             producto=item.producto,
@@ -422,20 +469,15 @@ def finalizar_compra_y_crear_pedido(request, carrito, total, email=None, nombre=
             precio_unitario=item.producto.precio
         )
         
-        # Opcional: Reducir stock real aquí
-        try:
-            stock_obj = ProductoStock.objects.get(producto=item.producto, color=item.color, talle=item.talle)
-            if stock_obj.stock >= item.cantidad:
-                stock_obj.stock -= item.cantidad
-                stock_obj.save()
-        except:
-            pass
+        stock_obj = stocks[item.pk]
+        stock_obj.stock -= item.cantidad
+        stock_obj.save(update_fields=['stock'])
 
     # Vaciar carrito
     carrito.items.all().delete()
     
     # Enviar Email
-    enviar_email_pedido(pedido)
+    transaction.on_commit(lambda: enviar_email_pedido(pedido))
     
     return pedido
 

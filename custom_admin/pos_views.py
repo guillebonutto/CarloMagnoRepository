@@ -25,7 +25,14 @@ from requests.exceptions import RequestException
 
 from productos.erp_services import registrar_venta_pos
 from productos.mercado_pago_service import MercadoPagoService
-from productos.models import MovimientoCaja, Producto, ProductoStock, Venta
+from productos.models import (
+    Color,
+    MovimientoCaja,
+    Producto,
+    ProductoStock,
+    Talle,
+    Venta,
+)
 
 TIPOS_COMPROBANTE = [
     {'value': 'TICKET', 'label': 'Ticket interno'},
@@ -760,8 +767,32 @@ def api_preferencia_mercado_pago(request):
     success_url = f'{pos_url}?mp_reference={external_reference}'
     failure_url = f'{pos_url}?mp_reference={external_reference}&mp_status=failure'
     pending_url = f'{pos_url}?mp_reference={external_reference}&mp_status=pending'
+    color_names = {
+        str(pk): nombre
+        for pk, nombre in Color.objects.filter(
+            pk__in=[
+                item['color_id']
+                for item in preparados
+                if item.get('color_id')
+            ]
+        ).values_list('pk', 'nombre')
+    }
+    talle_names = {
+        str(pk): abbreviation or nombre
+        for pk, nombre, abbreviation in Talle.objects.filter(
+            pk__in=[
+                item['talle_id']
+                for item in preparados
+                if item.get('talle_id')
+            ]
+        ).values_list('pk', 'nombre', 'abbreviation')
+    }
     descripcion = ', '.join(
-        f"{item['cantidad']} × {item['nombre']}"
+        (
+            f"{item['cantidad']} × {item['nombre']} "
+            f"· Color: {color_names.get(str(item.get('color_id')), 'Sin color')} "
+            f"· Talle: {talle_names.get(str(item.get('talle_id')), 'Único')}"
+        )
         for item in preparados
     )
 
