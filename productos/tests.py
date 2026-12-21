@@ -1,9 +1,12 @@
+import base64
 from io import BytesIO
+from decimal import Decimal
 import tempfile
 
 from PIL import Image
 from django.test import TestCase, override_settings
 from django.contrib.auth import get_user_model
+from django.contrib.staticfiles import finders
 from django.core.cache import cache
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.core.management import call_command, CommandError
@@ -11,7 +14,16 @@ from django.urls import reverse
 
 from .cache_keys import PRODUCT_LIST_FILTERS_CACHE_KEY
 from .forms import ProductoForm
-from .models import Categoria, Color, Producto, ProductoColor, ProductoStock, Talle
+from .models import (
+    Categoria,
+    Color,
+    Producto,
+    ProductoColor,
+    ProductoStock,
+    ProductoTalleMedida,
+    Talle,
+)
+from .vton_views import _garment_data_uri
 
 
 class ProductoColorVariantTests(TestCase):
@@ -104,10 +116,306 @@ class ProductoColorVariantTests(TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertContains(response, 'Blanco fantasía · puntitos rojos')
         self.assertContains(response, 'data-image=')
+        self.assertNotContains(response, 'images.unsplash.com')
+        self.assertNotContains(response, '129.99')
         self.assertEqual(
             response.context['opciones_color'][0]['nombre'],
             'Blanco fantasía · puntitos rojos',
         )
+
+    def test_product_detail_exposes_size_measurements_for_fit_comparison(self):
+        producto = Producto.objects.create(
+            nombre='Remera de prueba',
+            descripcion='Prenda de prueba',
+            precio=25000,
+        )
+        ProductoStock.objects.create(
+            producto=producto,
+            color=self.color,
+            talle=self.talle,
+            stock=1,
+        )
+        ProductoTalleMedida.objects.create(
+            producto=producto,
+            talle=self.talle,
+            ancho_pecho_cm=Decimal('58.0'),
+            largo_cm=Decimal('82.0'),
+        )
+
+        response = self.client.get(reverse('producto_detail', args=[producto.pk]))
+
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, 'data-chest-width="58.0"')
+        self.assertContains(response, 'data-length="82.0"')
+        self.assertContains(response, 'sizeFitComparison')
+        self.assertEqual(response.context['talles_con_medidas'][0]['talle'], self.talle)
+        self.assertEqual(
+            response.context['talles_con_medidas'][0]['ancho_pecho_cm'],
+            Decimal('58.0'),
+        )
+
+    def test_chomba_detail_uses_fantasia_color_photo_and_only_stocked_options(self):
+        producto = Producto.objects.create(
+            nombre='Chomba Pique',
+            descripcion='Chomba de prueba',
+            precio=25000,
+        )
+        negro = Color.objects.create(nombre='Negro', hex_code='#000000')
+        rojo = Color.objects.create(nombre='Rojo', hex_code='#FF0000')
+        ProductoStock.objects.create(
+            producto=producto,
+            color=negro,
+            talle=self.talle,
+            stock=2,
+        )
+        ProductoStock.objects.create(
+            producto=producto,
+            color=rojo,
+            talle=self.talle,
+            stock=0,
+        )
+        ProductoColor.objects.create(
+            producto=producto,
+            color=negro,
+            nombre='Negro Fantasía',
+        )
+
+        with override_settings(
+            STORAGES={
+                'default': {
+                    'BACKEND': 'django.core.files.storage.FileSystemStorage',
+                },
+                'staticfiles': {
+                    'BACKEND': (
+                        'django.contrib.staticfiles.storage.StaticFilesStorage'
+                    ),
+                },
+            },
+        ):
+            response = self.client.get(
+                reverse('producto_detail', args=[producto.pk]),
+            )
+
+        self.assertEqual(response.status_code, 200)
+        opciones = response.context['opciones_color']
+        self.assertEqual(len(opciones), 1)
+        self.assertEqual(opciones[0]['nombre'], 'Negro Fantasía')
+        self.assertEqual(opciones[0]['imagen_static'], 'images/chombas/negro.png')
+        self.assertEqual(
+            opciones[0]['swatch_static'],
+            'images/chombas/swatches/negro.png',
+        )
+        self.assertEqual(opciones[0]['talles_ids'], [str(self.talle.pk)])
+        self.assertContains(response, '/static/images/chombas/negro.png')
+
+    def test_beige_fantasia_uses_the_approved_ocre_photo(self):
+        producto = Producto.objects.create(
+            nombre='Chomba Pique',
+            descripcion='Chomba de prueba',
+            precio=25000,
+        )
+        beige = Color.objects.create(nombre='Beige', hex_code='#EDE8D0')
+        ProductoStock.objects.create(
+            producto=producto,
+            color=beige,
+            talle=self.talle,
+            stock=1,
+        )
+        ProductoColor.objects.create(
+            producto=producto,
+            color=beige,
+            nombre='Beige Fantasía',
+        )
+
+        with override_settings(
+            STORAGES={
+                'default': {
+                    'BACKEND': 'django.core.files.storage.FileSystemStorage',
+                },
+                'staticfiles': {
+                    'BACKEND': (
+                        'django.contrib.staticfiles.storage.StaticFilesStorage'
+                    ),
+                },
+            },
+        ):
+            response = self.client.get(
+                reverse('producto_detail', args=[producto.pk]),
+            )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(
+            response.context['opciones_color'][0]['imagen_static'],
+            'images/chombas/mostaza-ocre.png',
+        )
+
+    def test_verde_fantasia_uses_the_striped_photo_and_fabric_swatch(self):
+        producto = Producto.objects.create(
+            nombre='Chomba Pique',
+            descripcion='Chomba de prueba',
+            precio=25000,
+        )
+        verde = Color.objects.create(nombre='Verde', hex_code='#008000')
+        ProductoStock.objects.create(
+            producto=producto,
+            color=verde,
+            talle=self.talle,
+            stock=1,
+        )
+        ProductoColor.objects.create(
+            producto=producto,
+            color=verde,
+            nombre='Verde Fantasía',
+        )
+
+        with override_settings(
+            STORAGES={
+                'default': {
+                    'BACKEND': 'django.core.files.storage.FileSystemStorage',
+                },
+                'staticfiles': {
+                    'BACKEND': (
+                        'django.contrib.staticfiles.storage.StaticFilesStorage'
+                    ),
+                },
+            },
+        ):
+            response = self.client.get(
+                reverse('producto_detail', args=[producto.pk]),
+            )
+
+        self.assertEqual(response.status_code, 200)
+        opcion = response.context['opciones_color'][0]
+        self.assertEqual(opcion['nombre'], 'Verde Fantasía')
+        self.assertEqual(
+            opcion['imagen_static'],
+            'images/chombas/verde-blanco-listado.png',
+        )
+        self.assertEqual(
+            opcion['swatch_static'],
+            'images/chombas/swatches/verde-blanco-listado.png',
+        )
+
+    def test_virtual_try_on_uses_the_selected_chomba_color_image(self):
+        producto = Producto.objects.create(
+            nombre='Chomba Pique',
+            descripcion='Chomba de prueba',
+            precio=25000,
+        )
+        verde = Color.objects.create(nombre='Verde', hex_code='#008000')
+        variante = ProductoColor.objects.create(
+            producto=producto,
+            color=verde,
+            nombre='Verde Fantasía',
+        )
+
+        image_path = finders.find(
+            'images/chombas/verde-blanco-listado.png',
+        )
+        with open(image_path, 'rb') as image_file:
+            expected_image = image_file.read()
+
+        image_data_uri = _garment_data_uri(producto, variante.color_id)
+
+        self.assertTrue(image_data_uri.startswith('data:image/png;base64,'))
+        self.assertEqual(
+            base64.b64decode(image_data_uri.split(',', 1)[1]),
+            expected_image,
+        )
+
+    def test_virtual_try_on_uses_stock_color_image_without_color_record(self):
+        producto = Producto.objects.create(
+            nombre='Chomba Pique',
+            descripcion='Chomba de prueba',
+            precio=25000,
+        )
+        negro = Color.objects.create(nombre='Negro', hex_code='#000000')
+        ProductoStock.objects.create(
+            producto=producto,
+            color=negro,
+            talle=self.talle,
+            stock=1,
+        )
+
+        image_path = finders.find('images/chombas/negro.png')
+        with open(image_path, 'rb') as image_file:
+            expected_image = image_file.read()
+
+        image_data_uri = _garment_data_uri(producto, negro.pk)
+
+        self.assertTrue(image_data_uri.startswith('data:image/png;base64,'))
+        self.assertEqual(
+            base64.b64decode(image_data_uri.split(',', 1)[1]),
+            expected_image,
+        )
+
+    def test_virtual_try_on_requires_login_and_is_available_to_signed_in_users(self):
+        producto = Producto.objects.create(
+            nombre='Chomba Pique',
+            descripcion='Chomba de prueba',
+            precio=25000,
+        )
+        negro = Color.objects.create(nombre='Negro', hex_code='#000000')
+        ProductoStock.objects.create(
+            producto=producto,
+            color=negro,
+            talle=self.talle,
+            stock=1,
+        )
+
+        user = get_user_model().objects.create_user(
+            username='try-on-customer',
+            password='test-password',
+        )
+        with override_settings(
+            STORAGES={
+                'default': {
+                    'BACKEND': 'django.core.files.storage.FileSystemStorage',
+                },
+                'staticfiles': {
+                    'BACKEND': (
+                        'django.contrib.staticfiles.storage.StaticFilesStorage'
+                    ),
+                },
+            },
+        ):
+            response = self.client.get(
+                reverse('producto_detail', args=[producto.pk]),
+            )
+            self.assertContains(response, 'Iniciar sesión para usar el probador')
+            self.assertContains(response, 'next=')
+
+            self.client.force_login(user)
+            response = self.client.get(
+                reverse('producto_detail', args=[producto.pk]),
+            )
+
+            self.assertContains(response, 'id="vtonImage"')
+            self.assertContains(response, 'id="vtonChoosePhoto"')
+            self.assertContains(response, 'id="vtonOpenCamera"')
+            self.assertContains(response, 'id="vtonDropZone"')
+            self.assertContains(response, 'capture="user"')
+            self.assertContains(response, 'id="vtonGenerate"')
+            self.assertContains(response, 'Wavespeed AI')
+            self.assertContains(response, 'color_id: selColor')
+
+
+class ClienteLoginRedirectTests(TestCase):
+    def test_login_does_not_redirect_to_an_external_next_url(self):
+        user = get_user_model().objects.create_user(
+            username='safe-redirect-customer',
+            password='test-password',
+        )
+
+        response = self.client.post(
+            f"{reverse('login_cliente')}?next=https%3A%2F%2Fevil.example",
+            {
+                'username': user.username,
+                'password': 'test-password',
+            },
+        )
+
+        self.assertRedirects(response, reverse('inicio'))
 
 
 class ReemplazoCatalogoFixtureSafetyTests(TestCase):

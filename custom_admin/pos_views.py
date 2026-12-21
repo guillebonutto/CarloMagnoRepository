@@ -27,9 +27,11 @@ from productos.erp_services import registrar_venta_pos
 from productos.mercado_pago_service import MercadoPagoService
 from productos.models import (
     Color,
+    Cliente,
     MovimientoCaja,
     Producto,
     ProductoStock,
+    RubroCaja,
     Talle,
     Venta,
     VentaPosPendienteMercadoPago,
@@ -50,6 +52,7 @@ MEDIOS_PAGO = [
     {'value': 'MP', 'label': 'Mercado Pago'},
     {'value': 'QR', 'label': 'QR Mercado Pago'},
     {'value': 'CTA_CTE', 'label': 'Cuenta corriente'},
+    {'value': 'MIXTO', 'label': 'Pago dividido'},
 ]
 
 ESTADOS_POS = {'COBRADA', 'SUSPENDIDA', 'PRESUPUESTO'}
@@ -159,6 +162,27 @@ def api_catalogo(request):
 
     productos = [_producto_payload(p) for p in qs]
     categorias = sorted({p['categoria'] for p in productos if p['categoria']})
+
+
+@pos_api_required
+@require_GET
+def api_clientes(request):
+    q = request.GET.get('q', '').strip()
+    clientes = []
+    if len(q) >= 2:
+        clientes = [
+            {
+                'external_id': str(cliente.external_id),
+                'nombre': f'{cliente.apellidos}, {cliente.nombre}',
+                'email': cliente.email,
+            }
+            for cliente in Cliente.objects.filter(
+                Q(nombre__icontains=q)
+                | Q(apellidos__icontains=q)
+                | Q(email__icontains=q)
+            ).order_by('apellidos', 'nombre')[:20]
+        ]
+    return JsonResponse({'ok': True, 'clientes': clientes})
     return JsonResponse({
         'ok': True,
         'productos': productos,
@@ -313,6 +337,10 @@ def _venta_json(venta):
         'estado': venta.estado,
         'medio_pago': venta.medio_pago,
         'medio_pago_display': venta.get_medio_pago_display(),
+        'pagos': [
+            {'medio_pago': pago.medio_pago, 'monto': _money(pago.monto)}
+            for pago in venta.pagos.order_by('pk')
+        ],
     }
 
 
@@ -334,19 +362,29 @@ def api_registrar_venta(request):
         return JsonResponse({'ok': False, 'error': 'Medio de pago inválido.'}, status=400)
     if estado not in ESTADOS_POS:
         return JsonResponse({'ok': False, 'error': 'Estado de venta inválido.'}, status=400)
-    if estado == 'COBRADA' and medio in {'MP', 'DEBITO', 'CREDITO'}:
+    if estado == 'COBRADA' and medio in {'MP', 'QR', 'DEBITO', 'CREDITO'}:
         return JsonResponse({
             'ok': False,
-            'error': 'Completá el pago con tarjeta o Mercado Pago desde su formulario.',
-        }, status=400)
-    if estado == 'COBRADA' and medio == 'QR':
-        return JsonResponse({
-            'ok': False,
-            'error': 'Generá y confirmá el pago desde el formulario de QR.',
+            'error': 'Confirmá el pago electrónico desde su formulario antes de registrar la venta.',
         }, status=400)
 
     try:
         descuento = _parse_decimal(data.get('descuento', 0), 'El descuento')
+        pagos = data.get('pagos')
+        if pagos is not None and not isinstance(pagos, list):
+            raise PosValidationError('La lista de pagos no es válida.')
+        if estado == 'COBRADA' and medio == 'MIXTO' and not pagos:
+            raise PosValidationError('Indicá los importes de cada medio de pago.')
+        if estado == 'COBRADA' and isinstance(pagos, list) and any(
+            str(pago.get('medio_pago', '')).upper() in {
+                'MP', 'QR', 'DEBITO', 'CREDITO',
+            }
+            for pago in pagos
+            if isinstance(pago, dict)
+        ):
+            raise PosValidationError(
+                'Los pagos electrónicos divididos deben confirmarse por la pasarela antes de registrarlos.'
+            )
 
         with transaction.atomic():
             preparados, subtotal = _preparar_items_venta(
@@ -359,7 +397,39 @@ def api_registrar_venta(request):
                 data.get('recibido', 0),
                 'El monto recibido',
             )
-            if estado == 'COBRADA' and medio != 'CTA_CTE' and recibido < total:
+            cliente = None
+            cliente_external_id = data.get('cliente_external_id')
+            cliente_id = data.get('cliente_id')
+            if cliente_external_id:
+                try:
+                    cliente = Cliente.objects.get(
+                        external_id=uuid.UUID(str(cliente_external_id)),
+                    )
+                except (Cliente.DoesNotExist, ValueError, TypeError):
+                    raise PosValidationError('El cliente seleccionado no existe.')
+            elif cliente_id not in (None, '', 0, '0'):
+                try:
+                    cliente = Cliente.objects.get(pk=int(cliente_id))
+                except (Cliente.DoesNotExist, TypeError, ValueError):
+                    raise PosValidationError('El cliente seleccionado no existe.')
+            pagos_cta_cte = medio == 'CTA_CTE' or (
+                isinstance(pagos, list)
+                and any(
+                    isinstance(pago, dict)
+                    and str(pago.get('medio_pago', '')).upper() == 'CTA_CTE'
+                    for pago in pagos
+                )
+            )
+            if estado == 'COBRADA' and pagos_cta_cte and not cliente:
+                raise PosValidationError(
+                    'Seleccioná un cliente para cargar la venta en cuenta corriente.'
+                )
+            if (
+                estado == 'COBRADA'
+                and medio != 'CTA_CTE'
+                and medio != 'MIXTO'
+                and recibido < total
+            ):
                 raise PosValidationError(
                     'El monto recibido no puede ser menor que el total de la venta.'
                 )
@@ -369,11 +439,13 @@ def api_registrar_venta(request):
                 tipo_comprobante=tipo,
                 medio_pago=medio,
                 descuento=descuento,
+                cliente=cliente,
                 vendedor=request.user,
                 estado=estado,
                 origen_stock='web',
+                pagos=pagos,
             )
-    except PosValidationError as exc:
+    except (PosValidationError, ValueError) as exc:
         return JsonResponse({'ok': False, 'error': str(exc)}, status=400)
 
     return JsonResponse({
@@ -703,7 +775,7 @@ def api_confirmar_pago_qr(request):
                 external_id=external_reference,
                 external_payment_id=str(approved_payment.get('id') or ''),
             )
-    except PosValidationError as exc:
+    except (PosValidationError, ValueError) as exc:
         return JsonResponse({'ok': False, 'error': str(exc)}, status=409)
     except IntegrityError:
         venta = Venta.objects.filter(external_id=external_reference).first()
@@ -954,7 +1026,7 @@ def api_confirmar_pago_mercado_pago(request):
                 external_payment_id=payment_id,
             )
             pending_sale.delete()
-    except PosValidationError as exc:
+    except (PosValidationError, ValueError) as exc:
         return JsonResponse({'ok': False, 'error': str(exc)}, status=409)
 
     return JsonResponse({
@@ -973,10 +1045,11 @@ def _caja_payload():
             'fecha': timezone.localtime(m.fecha).strftime('%d/%m %H:%M') if m.fecha else '',
             'tipo': m.tipo,
             'concepto': m.concepto,
+            'rubro': m.rubro.nombre if m.rubro_id else '',
             'medio_pago': m.medio_pago,
             'monto': _money(m.monto),
         }
-        for m in MovimientoCaja.objects.order_by('-fecha')[:150]
+        for m in MovimientoCaja.objects.select_related('rubro').order_by('-fecha')[:150]
     ]
     saldo = MovimientoCaja.objects.aggregate(
         total=Sum(
@@ -993,7 +1066,16 @@ def _caja_payload():
 @pos_api_required
 @require_GET
 def api_caja(request):
-    return JsonResponse(_caja_payload())
+    payload = _caja_payload()
+    payload['rubros'] = [
+        {
+            'external_id': str(rubro.external_id),
+            'nombre': rubro.nombre,
+            'tipo': rubro.tipo,
+        }
+        for rubro in RubroCaja.objects.order_by('tipo', 'nombre')
+    ]
+    return JsonResponse(payload)
 
 
 @pos_api_required
@@ -1013,7 +1095,10 @@ def api_caja_registrar(request):
         return JsonResponse({'ok': False, 'error': 'Ingresá un concepto.'}, status=400)
 
     medio = str(data.get('medio_pago', 'EFECTIVO')).upper()
-    if medio not in {m['value'] for m in MEDIOS_PAGO}:
+    if medio not in {
+        m['value'] for m in MEDIOS_PAGO
+        if m['value'] not in {'MIXTO', 'CTA_CTE'}
+    }:
         return JsonResponse({'ok': False, 'error': 'Medio de pago inválido.'}, status=400)
 
     try:
@@ -1021,7 +1106,23 @@ def api_caja_registrar(request):
     except PosValidationError as exc:
         return JsonResponse({'ok': False, 'error': str(exc)}, status=400)
 
+    try:
+        rubro_external_id = uuid.UUID(str(data.get('rubro_id') or ''))
+        rubro = RubroCaja.objects.get(
+            external_id=rubro_external_id,
+            tipo=tipo,
+        )
+    except (ValueError, TypeError, RubroCaja.DoesNotExist):
+        return JsonResponse({
+            'ok': False,
+            'error': 'Seleccioná un rubro válido para este tipo de movimiento.',
+        }, status=400)
+
     MovimientoCaja.objects.create(
-        tipo=tipo, concepto=concepto, monto=monto, medio_pago=medio
+        tipo=tipo,
+        rubro=rubro,
+        concepto=concepto,
+        monto=monto,
+        medio_pago=medio,
     )
     return JsonResponse(_caja_payload())

@@ -1,5 +1,6 @@
 import json
 import re
+import uuid
 from io import BytesIO
 from datetime import datetime, timezone as dt_timezone
 from decimal import Decimal
@@ -38,6 +39,7 @@ from productos.models import (
     Producto,
     ProductoStock,
     Proveedor,
+    RubroCaja,
     Talle,
     Tipo,
     Venta,
@@ -1171,6 +1173,61 @@ class PosPaymentTests(TestCase):
         self.assertEqual(venta.pagos.get().medio_pago, 'TRANSFERENCIA')
         self.assertEqual(MovimientoCaja.objects.get().medio_pago, 'TRANSFERENCIA')
 
+    def test_pos_split_payment_records_each_collection_and_account_charge(self):
+        cliente = Cliente.objects.create(
+            nombre='Cuenta',
+            apellidos='Dividida',
+            email='split-account@example.com',
+        )
+        payload = self._payload(medio='MIXTO', recibido='125.00')
+        payload['cliente_external_id'] = str(cliente.external_id)
+        payload['pagos'] = [
+            {'medio_pago': 'EFECTIVO', 'monto': '75.00'},
+            {'medio_pago': 'CTA_CTE', 'monto': '50.00'},
+        ]
+
+        response = self.client.post(
+            reverse('pos_api_ventas'),
+            data=json.dumps(payload),
+            content_type='application/json',
+        )
+
+        self.assertEqual(response.status_code, 200)
+        venta = Venta.objects.get()
+        pagos = list(venta.pagos.order_by('medio_pago'))
+        self.assertEqual(
+            [(pago.medio_pago, pago.monto, pago.estado) for pago in pagos],
+            [
+                ('CTA_CTE', Decimal('50.00'), 'PENDIENTE'),
+                ('EFECTIVO', Decimal('75.00'), 'CONFIRMADO'),
+            ],
+        )
+        movimiento = MovimientoCaja.objects.get()
+        self.assertEqual(movimiento.monto, Decimal('75.00'))
+        self.assertEqual(movimiento.rubro.nombre, 'Ventas')
+        cargo = MovimientoCuentaCorriente.objects.get(cliente=cliente)
+        self.assertEqual(cargo.tipo, 'CARGO')
+        self.assertEqual(cargo.monto, Decimal('50.00'))
+
+    def test_pos_split_payment_rejects_amount_mismatch_without_side_effects(self):
+        payload = self._payload(medio='MIXTO', recibido='125.00')
+        payload['pagos'] = [
+            {'medio_pago': 'EFECTIVO', 'monto': '60.00'},
+            {'medio_pago': 'TRANSFERENCIA', 'monto': '60.00'},
+        ]
+
+        response = self.client.post(
+            reverse('pos_api_ventas'),
+            data=json.dumps(payload),
+            content_type='application/json',
+        )
+
+        self.assertEqual(response.status_code, 400)
+        self.assertFalse(Venta.objects.exists())
+        self.assertFalse(MovimientoCaja.objects.exists())
+        self.stock.refresh_from_db()
+        self.assertEqual(self.stock.stock, 5)
+
     @override_settings(MERCADO_PAGO_ACCESS_TOKEN='test-access-token')
     @patch('custom_admin.pos_views.MercadoPagoService')
     def test_pos_card_brick_approved_payment_registers_sale(
@@ -1181,6 +1238,7 @@ class PosPaymentTests(TestCase):
             'status': 'approved',
             'status_detail': 'accredited',
             'payment_type_id': 'credit_card',
+            'id': '123456789',
         }
         payload = self._payload(medio='CREDITO', recibido='125.00')
         payload['card_payment'] = {
@@ -1290,6 +1348,7 @@ class PosPaymentTests(TestCase):
                 'transaction_amount': 125.0,
                 'currency_id': 'ARS',
                 'status': 'approved',
+                'id': '123456789',
             }],
         }
         response = self.client.post(
@@ -1910,6 +1969,49 @@ class CatalogSyncTests(TestCase):
         self.assertTrue(repeated.content.decode().endswith('|EXISTS\n'))
         self.assertEqual(Calce.objects.filter(nombre__iexact='Calce nativo').count(), 1)
 
+    def test_native_rubro_create_uses_stable_id_and_rejects_id_conflicts(self):
+        url = reverse('api_sync_catalogo_create')
+        external_id = str(uuid.uuid4())
+        payload = {
+            'tipo': 'rubro',
+            'external_id': external_id,
+            'nombre': 'Servicios',
+            'rubro_tipo': 'EGRESO',
+        }
+
+        created = self.client.post(
+            url,
+            json.dumps(payload),
+            content_type='application/json',
+            HTTP_X_SYNC_TOKEN='test-sync-token',
+        )
+
+        self.assertEqual(created.status_code, 200)
+        self.assertEqual(created.content.decode().strip(), f'OK|{external_id}|CREATED')
+        self.assertTrue(RubroCaja.objects.filter(
+            external_id=external_id,
+            nombre='Servicios',
+            tipo='EGRESO',
+        ).exists())
+
+        repeated = self.client.post(
+            url,
+            json.dumps(payload),
+            content_type='application/json',
+            HTTP_X_SYNC_TOKEN='test-sync-token',
+        )
+        self.assertEqual(repeated.status_code, 200)
+        self.assertTrue(repeated.content.decode().strip().endswith('|EXISTS'))
+        self.assertEqual(RubroCaja.objects.filter(external_id=external_id).count(), 1)
+
+        conflict = self.client.post(
+            url,
+            json.dumps({**payload, 'nombre': 'Otro rubro'}),
+            content_type='application/json',
+            HTTP_X_SYNC_TOKEN='test-sync-token',
+        )
+        self.assertEqual(conflict.status_code, 409)
+
 
 @override_settings(SYNC_API_TOKEN='test-sync-token')
 class NativePosSyncAccountTests(TestCase):
@@ -1934,7 +2036,7 @@ class NativePosSyncAccountTests(TestCase):
             email='native-pos-account@example.com',
         )
 
-    def _payload(self, *, cliente_id):
+    def _payload(self, *, cliente_external_id):
         return {
             'ventas': [{
                 'external_id': '865e2746-8f5e-46c2-9d8b-393ed44ae8c1',
@@ -1942,7 +2044,7 @@ class NativePosSyncAccountTests(TestCase):
                 'tipo_comprobante': 'TICKET',
                 'medio_pago': 'CTA_CTE',
                 'estado': 'COBRADA',
-                'cliente_id': cliente_id,
+                'cliente_external_id': cliente_external_id,
                 'items': [{
                     'producto_id': self.product.pk,
                     'color_id': self.color.pk,
@@ -1956,7 +2058,9 @@ class NativePosSyncAccountTests(TestCase):
     def test_native_account_sale_sync_creates_customer_ledger_charge(self):
         response = self.client.post(
             reverse('api_sync_pos'),
-            data=json.dumps(self._payload(cliente_id=self.cliente.pk)),
+            data=json.dumps(self._payload(
+                cliente_external_id=str(self.cliente.external_id),
+            )),
             content_type='application/json',
             HTTP_X_SYNC_TOKEN='test-sync-token',
         )
@@ -1968,10 +2072,140 @@ class NativePosSyncAccountTests(TestCase):
         self.assertEqual(movement.monto, Decimal('125.00'))
         self.assertEqual(movement.venta.cliente, self.cliente)
 
+    def test_native_mixed_sale_links_each_payment_and_cash_movement_idempotently(self):
+        payload = self._payload(cliente_external_id=str(self.cliente.external_id))
+        payload['ventas'][0].update({
+            'medio_pago': 'MIXTO',
+            'pagos': [
+                {
+                    'external_id': 'b15e2746-8f5e-46c2-9d8b-393ed44ae8c1',
+                    'medio_pago': 'EFECTIVO',
+                    'monto': '25.00',
+                    'cash_movement_external_id': 'b25e2746-8f5e-46c2-9d8b-393ed44ae8c1',
+                },
+                {
+                    'external_id': 'b35e2746-8f5e-46c2-9d8b-393ed44ae8c1',
+                    'medio_pago': 'CTA_CTE',
+                    'monto': '100.00',
+                },
+            ],
+        })
+        url = reverse('api_sync_pos')
+
+        first = self.client.post(
+            url,
+            data=json.dumps(payload),
+            content_type='application/json',
+            HTTP_X_SYNC_TOKEN='test-sync-token',
+        )
+        self.assertEqual(first.status_code, 200)
+        self.assertEqual(first.json()['errores'], [])
+
+        sale = Venta.objects.get(external_id=payload['ventas'][0]['external_id'])
+        cash_payment = VentaPago.objects.get(
+            external_id='b15e2746-8f5e-46c2-9d8b-393ed44ae8c1',
+        )
+        account_payment = VentaPago.objects.get(
+            external_id='b35e2746-8f5e-46c2-9d8b-393ed44ae8c1',
+        )
+        self.assertEqual(sale.medio_pago, 'MIXTO')
+        self.assertEqual(cash_payment.movimiento_caja.external_id, uuid.UUID(
+            'b25e2746-8f5e-46c2-9d8b-393ed44ae8c1',
+        ))
+        self.assertEqual(account_payment.movimiento_caja, None)
+        charge = MovimientoCuentaCorriente.objects.get(venta_pago=account_payment)
+        self.assertEqual(charge.venta, sale)
+        self.assertEqual(charge.monto, Decimal('100.00'))
+
+        repeated = self.client.post(
+            url,
+            data=json.dumps(payload),
+            content_type='application/json',
+            HTTP_X_SYNC_TOKEN='test-sync-token',
+        )
+        self.assertEqual(repeated.status_code, 200)
+        self.assertEqual(VentaPago.objects.filter(venta=sale).count(), 2)
+
+    def test_native_account_settlement_creates_linked_cash_payment_once(self):
+        MovimientoCuentaCorriente.objects.create(
+            cliente=self.cliente,
+            tipo='CARGO',
+            concepto='Saldo previo',
+            monto='50.00',
+        )
+        payment_external_id = 'c15e2746-8f5e-46c2-9d8b-393ed44ae8c1'
+        cash_external_id = 'c25e2746-8f5e-46c2-9d8b-393ed44ae8c1'
+        payload = {
+            'cuentas': [{
+                'external_id': payment_external_id,
+                'entidad_tipo': 'cliente',
+                'entidad_nombre': 'Nativo, Cliente',
+                'cliente_external_id': str(self.cliente.external_id),
+                'tipo': 'PAGO',
+                'concepto': 'Cobro de saldo',
+                'monto': '20.00',
+                'medio_pago': 'EFECTIVO',
+                'cash_movement_external_id': cash_external_id,
+                'fecha': timezone.now().isoformat(),
+            }],
+            'cajas': [{
+                'external_id': cash_external_id,
+                'tipo': 'INGRESO',
+                'concepto': 'Cobro de saldo',
+                'monto': '20.00',
+                'medio_pago': 'EFECTIVO',
+                'rubro_external_id': str(RubroCaja.objects.create(
+                    nombre='Ventas',
+                    tipo='INGRESO',
+                ).external_id),
+            }],
+        }
+        url = reverse('api_sync_pos')
+
+        for _ in range(2):
+            response = self.client.post(
+                url,
+                data=json.dumps(payload),
+                content_type='application/json',
+                HTTP_X_SYNC_TOKEN='test-sync-token',
+            )
+            self.assertEqual(response.status_code, 200)
+            self.assertEqual(response.json()['errores'], [])
+
+        payment = VentaPago.objects.get(external_id=payment_external_id)
+        movement = MovimientoCaja.objects.get(external_id=cash_external_id)
+        ledger_payment = MovimientoCuentaCorriente.objects.get(
+            venta_pago=payment,
+            tipo='PAGO',
+        )
+        self.assertEqual(payment.movimiento_caja, movement)
+        self.assertEqual(ledger_payment.monto, Decimal('20.00'))
+        self.assertEqual(MovimientoCaja.objects.filter(external_id=cash_external_id).count(), 1)
+
+    def test_native_cash_sync_rejects_uncategorized_new_movements(self):
+        response = self.client.post(
+            reverse('api_sync_pos'),
+            data=json.dumps({
+                'cajas': [{
+                    'external_id': 'd15e2746-8f5e-46c2-9d8b-393ed44ae8c1',
+                    'tipo': 'EGRESO',
+                    'concepto': 'Gasto sin rubro',
+                    'monto': '10.00',
+                    'medio_pago': 'EFECTIVO',
+                }],
+            }),
+            content_type='application/json',
+            HTTP_X_SYNC_TOKEN='test-sync-token',
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertIn('rubro', response.json()['errores'][0]['error'].lower())
+        self.assertFalse(MovimientoCaja.objects.exists())
+
     def test_native_account_sale_without_customer_is_rejected(self):
         response = self.client.post(
             reverse('api_sync_pos'),
-            data=json.dumps(self._payload(cliente_id=None)),
+            data=json.dumps(self._payload(cliente_external_id=None)),
             content_type='application/json',
             HTTP_X_SYNC_TOKEN='test-sync-token',
         )
@@ -2264,16 +2498,31 @@ class ClientMenuWorkflowTests(TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertContains(response, '80,00')
 
-        response = self.client.post(reverse('clientes_saldos'), {
+        payment_external_id = 'e65e2746-8f5e-46c2-9d8b-393ed44ae8c1'
+        payment_data = {
             'cliente_id': self.cliente.pk,
             'monto': '30.00',
             'concepto': 'Pago parcial',
-        })
+            'external_id': payment_external_id,
+            'medio_pago': 'EFECTIVO',
+        }
+        response = self.client.post(reverse('clientes_saldos'), payment_data)
 
         self.assertRedirects(response, reverse('clientes_saldos'))
         payment = MovimientoCuentaCorriente.objects.get(concepto='Pago parcial')
         self.assertEqual(payment.tipo, 'PAGO')
         self.assertEqual(payment.monto, Decimal('30.00'))
+        self.assertIsNotNone(payment.venta_pago)
+        self.assertEqual(MovimientoCaja.objects.get().monto, Decimal('30.00'))
+        self.client.post(reverse('clientes_saldos'), payment_data)
+        self.assertEqual(
+            MovimientoCuentaCorriente.objects.filter(
+                concepto='Pago parcial',
+                tipo='PAGO',
+            ).count(),
+            1,
+        )
+        self.assertEqual(MovimientoCaja.objects.count(), 1)
 
     def test_client_payment_cannot_exceed_open_balance(self):
         MovimientoCuentaCorriente.objects.create(

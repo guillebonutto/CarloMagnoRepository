@@ -15,7 +15,10 @@ from django.views.decorators.csrf import csrf_exempt
 from django.views.decorators.http import require_GET, require_POST
 
 from custom_admin.pos_views import PosValidationError, _parse_decimal
-from productos.erp_services import registrar_venta_pos
+from productos.erp_services import (
+    registrar_pago_cuenta_corriente,
+    registrar_venta_pos,
+)
 from productos.models import (
     Categoria,
     Calce,
@@ -33,6 +36,7 @@ from productos.models import (
     Producto,
     ProductoStock,
     Proveedor,
+    RubroCaja,
     Talle,
     Tipo,
     Venta,
@@ -192,6 +196,22 @@ def api_sync_catalogo(request):
         lineas.append('P|' + '|'.join(_esc(x) for x in row))
     for row in ProductoStock.objects.values_list('id', 'producto_id', 'color_id', 'talle_id', 'stock'):
         lineas.append('S|%s|%s|%s|%s|%s' % tuple(_esc(x) for x in row))
+    for row in RubroCaja.objects.values_list('external_id', 'nombre', 'tipo'):
+        lineas.append('R|%s|%s|%s' % tuple(_esc(x) for x in row))
+    for row in Cliente.objects.values_list(
+        'id',
+        'external_id',
+        'tratamiento',
+        'nombre',
+        'apellidos',
+        'email',
+        'ventas_totales',
+        'activado',
+        'boletin',
+        'ofertas_asociados',
+        'fecha_registro',
+    ):
+        lineas.append('U|' + '|'.join(_esc(x) for x in row))
 
     lineas.append('DONE|' + timezone.now().isoformat())
     return _text_response(lineas)
@@ -219,10 +239,45 @@ def api_sync_catalogo_create(request):
 
     tipo = str(data.get('tipo') or '').strip().lower()
     nombre = str(data.get('nombre') or '').strip()
-    if tipo not in {'color', 'talle', 'corte', 'tipo', 'calce', 'marca', 'grupo', 'categoria'}:
+    if tipo not in {'color', 'talle', 'corte', 'tipo', 'calce', 'marca', 'grupo', 'categoria', 'rubro'}:
         return JsonResponse({'success': False, 'error': 'Tipo de catálogo inválido'}, status=400)
     if not nombre or len(nombre) > 100:
         return JsonResponse({'success': False, 'error': 'El nombre es obligatorio y admite hasta 100 caracteres'}, status=400)
+    if tipo == 'rubro':
+        if len(nombre) > 80:
+            return JsonResponse({'success': False, 'error': 'El rubro admite hasta 80 caracteres'}, status=400)
+        rubro_tipo = str(data.get('rubro_tipo') or '').strip().upper()
+        if rubro_tipo not in {'INGRESO', 'EGRESO'}:
+            return JsonResponse({'success': False, 'error': 'El tipo de rubro debe ser INGRESO o EGRESO'}, status=400)
+        try:
+            external_id = _to_uuid(data.get('external_id'))
+        except (ValueError, TypeError, AttributeError):
+            return JsonResponse({'success': False, 'error': 'external_id de rubro inválido'}, status=400)
+        try:
+            with transaction.atomic():
+                rubro = RubroCaja.objects.filter(
+                    nombre__iexact=nombre,
+                    tipo=rubro_tipo,
+                ).order_by('pk').first()
+                if rubro:
+                    created = False
+                else:
+                    if RubroCaja.objects.filter(external_id=external_id).exists():
+                        return JsonResponse({
+                            'success': False,
+                            'error': 'El identificador del rubro ya está asociado a otro rubro.',
+                        }, status=409)
+                    rubro = RubroCaja.objects.create(
+                        external_id=external_id,
+                        nombre=nombre,
+                        tipo=rubro_tipo,
+                    )
+                    created = True
+        except DatabaseError:
+            raise
+        return _text_response([
+            f'OK|{rubro.external_id}|{"CREATED" if created else "EXISTS"}',
+        ])
 
     try:
         with transaction.atomic():
@@ -494,23 +549,59 @@ def api_sync_pos(request):
 
             with transaction.atomic():
                 if entidad_tipo == 'cliente':
-                    apellidos, separator, nombre = entidad_nombre.partition(',')
-                    if not separator:
-                        raise PosValidationError('El cliente debe indicarse como Apellido, Nombre.')
-                    matches = Cliente.objects.filter(
-                        apellidos__iexact=apellidos.strip(),
-                        nombre__iexact=nombre.strip(),
+                    cliente_external_id = movimiento_data.get('cliente_external_id')
+                    if cliente_external_id:
+                        try:
+                            cliente = Cliente.objects.get(
+                                external_id=_to_uuid(cliente_external_id),
+                            )
+                        except (Cliente.DoesNotExist, ValueError, TypeError):
+                            raise PosValidationError(
+                                'El identificador estable del cliente no existe.'
+                            )
+                    else:
+                        apellidos, separator, nombre = entidad_nombre.partition(',')
+                        if not separator:
+                            raise PosValidationError(
+                                'El cliente debe indicarse como Apellido, Nombre.'
+                            )
+                        matches = Cliente.objects.filter(
+                            apellidos__iexact=apellidos.strip(),
+                            nombre__iexact=nombre.strip(),
+                        )
+                        if matches.count() != 1:
+                            raise PosValidationError(
+                                'El cliente no existe o no es único en el servidor.'
+                            )
+                        cliente = matches.first()
+
+                    cash_external_id = movimiento_data.get(
+                        'cash_movement_external_id',
                     )
-                    if matches.count() != 1:
-                        raise PosValidationError('El cliente no existe o no es único en el servidor.')
-                    MovimientoCuentaCorriente.objects.create(
-                        external_id=ext,
-                        cliente=matches.first(),
-                        tipo=tipo,
-                        concepto=concepto,
-                        monto=monto,
-                        fecha=fecha_dt or timezone.now(),
-                    )
+                    if tipo == 'PAGO' and cash_external_id:
+                        registrar_pago_cuenta_corriente(
+                            cliente=cliente,
+                            monto=monto,
+                            medio_pago=movimiento_data.get(
+                                'medio_pago',
+                                'EFECTIVO',
+                            ),
+                            concepto=concepto,
+                            external_id=ext,
+                            external_payment_id=movimiento_data.get(
+                                'external_payment_id',
+                            ),
+                            cash_movement_external_id=cash_external_id,
+                        )
+                    else:
+                        MovimientoCuentaCorriente.objects.create(
+                            external_id=ext,
+                            cliente=cliente,
+                            tipo=tipo,
+                            concepto=concepto,
+                            monto=monto,
+                            fecha=fecha_dt or timezone.now(),
+                        )
                 elif entidad_tipo == 'vendedor':
                     matches = Vendedor.objects.filter(nombre__iexact=entidad_nombre)
                     if matches.count() != 1:
@@ -563,7 +654,10 @@ def api_sync_pos(request):
             estado = str(venta_data.get('estado', 'COBRADA')).upper()
             if tipo not in {'TICKET', 'FACTURA_INT', 'PRESUPUESTO', 'NC'}:
                 raise PosValidationError('Tipo de comprobante inválido.')
-            if medio not in {'EFECTIVO', 'DEBITO', 'CREDITO', 'TRANSFERENCIA', 'MP', 'CTA_CTE'}:
+            if medio not in {
+                'EFECTIVO', 'DEBITO', 'CREDITO', 'TRANSFERENCIA',
+                'MP', 'QR', 'CTA_CTE', 'MIXTO',
+            }:
                 raise PosValidationError('Medio de pago inválido.')
             if estado not in {'COBRADA', 'SUSPENDIDA', 'PRESUPUESTO', 'ANULADA'}:
                 raise PosValidationError('Estado de venta inválido.')
@@ -571,12 +665,24 @@ def api_sync_pos(request):
             descuento = _parse_decimal(venta_data.get('descuento', 0), 'El descuento')
             fecha = venta_data.get('fecha') or None
             cliente = None
+            cliente_external_id = venta_data.get('cliente_external_id')
             cliente_id = venta_data.get('cliente_id')
-            if cliente_id not in (None, '', 0, '0'):
+            if cliente_external_id:
                 try:
-                    cliente = Cliente.objects.get(pk=int(cliente_id))
+                    cliente = Cliente.objects.get(
+                        external_id=_to_uuid(cliente_external_id),
+                    )
                 except (Cliente.DoesNotExist, TypeError, ValueError):
-                    raise PosValidationError('El cliente de la venta no existe en el servidor.')
+                    raise PosValidationError(
+                        'El identificador estable del cliente no existe en el servidor.'
+                    )
+            elif cliente_id not in (None, '', 0, '0'):
+                raise PosValidationError(
+                    'La venta usa un cliente sin identificador estable. '
+                    'Actualizá el catálogo local y reintentá la sincronización.'
+                )
+            else:
+                cliente = None
             if estado == 'COBRADA' and tipo != 'PRESUPUESTO' and medio == 'CTA_CTE' and not cliente:
                 raise PosValidationError('Seleccioná un cliente para cargar la venta en cuenta corriente.')
 
@@ -592,17 +698,10 @@ def api_sync_pos(request):
                     external_id=ext,
                     numero=venta_data.get('numero') or None,
                     fecha=fecha,
+                    pagos=venta_data.get('pagos'),
                 )
-                if estado == 'COBRADA' and tipo != 'PRESUPUESTO' and medio == 'CTA_CTE':
-                    MovimientoCuentaCorriente.objects.create(
-                        cliente=cliente,
-                        venta=venta,
-                        tipo='CARGO',
-                        concepto=f'Venta {venta.numero}',
-                        monto=venta.total,
-                    )
             sincronizados.append(ext_raw)
-        except (PosValidationError, InvalidOperation) as exc:
+        except (PosValidationError, InvalidOperation, TypeError, ValueError) as exc:
             errores.append({'external_id': ext_raw, 'error': str(exc)})
         except Exception as exc:
             errores.append({'external_id': ext_raw, 'error': str(exc)[:200]})
@@ -631,18 +730,31 @@ def api_sync_pos(request):
             monto = _parse_decimal(caja_data.get('monto'), 'El monto', permitir_cero=False)
             fecha = caja_data.get('fecha') or None
             fecha_dt = parse_datetime(fecha) if fecha else None
+            rubro_external_id = caja_data.get('rubro_external_id')
+            if not rubro_external_id:
+                raise PosValidationError('Seleccioná un rubro para el movimiento de caja.')
+            try:
+                rubro = RubroCaja.objects.get(
+                    external_id=_to_uuid(rubro_external_id),
+                    tipo=tipo,
+                )
+            except (RubroCaja.DoesNotExist, ValueError, TypeError):
+                raise PosValidationError(
+                    'El rubro no existe o no corresponde al tipo de movimiento.'
+                )
 
             with transaction.atomic():
                 MovimientoCaja.objects.create(
                     external_id=ext,
                     tipo=tipo,
+                    rubro=rubro,
                     concepto=concepto,
                     monto=monto,
                     medio_pago=medio,
                     fecha=fecha_dt or timezone.now(),
                 )
             sincronizados.append(ext_raw)
-        except (PosValidationError, InvalidOperation) as exc:
+        except (PosValidationError, InvalidOperation, TypeError, ValueError) as exc:
             errores.append({'external_id': ext_raw, 'error': str(exc)})
         except Exception as exc:
             errores.append({'external_id': ext_raw, 'error': str(exc)[:200]})

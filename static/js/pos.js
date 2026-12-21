@@ -11,6 +11,9 @@
         categoria: '',
         busqueda: '',
         cart: [],
+        rubros: [],
+        clientes: [],
+        pagosDivididos: [],
         modalProducto: null,
         varianteId: null,
     };
@@ -283,6 +286,63 @@
         return { subtotal, descuento, recibido, total, vuelto };
     }
 
+    function actualizarCamposPago() {
+        const medio = $('#medio-pago').value;
+        const necesitaCliente = medio === 'CTA_CTE'
+            || (medio === 'MIXTO' && state.pagosDivididos.some((pago) => pago.medio_pago === 'CTA_CTE'));
+        $('#pos-client-picker').hidden = !necesitaCliente;
+        $('#pos-split-payment').hidden = medio !== 'MIXTO';
+        renderPagosDivididos();
+    }
+
+    async function buscarClientes() {
+        const query = $('#cliente-pos-buscar').value.trim();
+        const data = await api('/pos/api/clientes/?q=' + encodeURIComponent(query));
+        state.clientes = data.clientes || [];
+        const seleccionado = $('#cliente-pos').value;
+        $('#cliente-pos').innerHTML = '<option value="">Seleccionar cliente</option>'
+            + optionsHtml(state.clientes.map((cliente) => ({
+                value: cliente.external_id,
+                label: cliente.nombre + (cliente.email ? ' · ' + cliente.email : ''),
+            })));
+        if (state.clientes.some((cliente) => cliente.external_id === seleccionado)) {
+            $('#cliente-pos').value = seleccionado;
+        }
+    }
+
+    function renderPagosDivididos() {
+        const container = $('#split-payment-lines');
+        if (!container) return;
+        const total = state.pagosDivididos.reduce((sum, pago) => sum + pago.monto, 0);
+        container.innerHTML = state.pagosDivididos.length
+            ? state.pagosDivididos.map((pago, index) => `
+                <div class="split-payment-line">
+                    <span>${esc(pago.medio_pago)} · ${money(pago.monto)}</span>
+                    <button type="button" class="btn ghost" data-remove-split="${index}"
+                            aria-label="Quitar pago">Quitar</button>
+                </div>
+            `).join('') + `<strong>Total aplicado: ${money(total)}</strong>`
+            : 'Agregá al menos dos medios y distribuí el total de la venta.';
+    }
+
+    function agregarPagoDividido() {
+        const medio = $('#split-medio').value;
+        const importe = $('#split-monto').value.trim();
+        const monto = Number(importe);
+        if (!/^\d+(?:\.\d{1,2})?$/.test(importe) || !Number.isFinite(monto) || monto <= 0) {
+            toast('Ingresá un importe positivo de hasta dos decimales.', 'error');
+            return;
+        }
+        state.pagosDivididos.push({ medio_pago: medio, monto: monto });
+        $('#split-monto').value = '';
+        actualizarCamposPago();
+    }
+
+    function quitarPagoDividido(index) {
+        state.pagosDivididos.splice(index, 1);
+        actualizarCamposPago();
+    }
+
     /* ------------------ Cobro ------------------ */
 
     function desmontarCardPaymentBrick() {
@@ -413,6 +473,7 @@
         mostrarRecibo(result.venta, result.vuelto, result.recibido);
         desmontarCardPaymentBrick();
         state.cart = [];
+        state.pagosDivididos = [];
         $('#descuento').value = '0';
         $('#recibido').value = '0';
         sessionStorage.removeItem('pos-mp-cart');
@@ -437,6 +498,29 @@
             precio_unitario: it.precio,
         }));
         const medio = $('#medio-pago').value;
+        const pagosDivididos = state.pagosDivididos.map((pago) => ({
+            medio_pago: pago.medio_pago,
+            monto: pago.monto,
+        }));
+        const clienteExternalId = $('#cliente-pos').value;
+        if (estado === 'COBRADA' && medio === 'MIXTO') {
+            const importe = pagosDivididos.reduce((sum, pago) => sum + pago.monto, 0);
+            if (
+                pagosDivididos.length < 2
+                || Math.round(importe * 100) !== Math.round(importes.total * 100)
+            ) {
+                toast('Los pagos divididos deben sumar exactamente el total de la venta.', 'error');
+                return;
+            }
+        }
+        if (
+            estado === 'COBRADA'
+            && (medio === 'CTA_CTE' || pagosDivididos.some((pago) => pago.medio_pago === 'CTA_CTE'))
+            && !clienteExternalId
+        ) {
+            toast('Seleccioná un cliente para cargar la cuenta corriente.', 'error');
+            return;
+        }
         if (estado === 'COBRADA' && (medio === 'DEBITO' || medio === 'CREDITO')) {
             toast('Completá el formulario de tarjeta para confirmar el cobro.', 'info');
             return;
@@ -458,6 +542,8 @@
             descuento: importes.descuento,
             recibido: importes.recibido,
             estado: estado,
+            cliente_external_id: clienteExternalId || null,
+            pagos: medio === 'MIXTO' ? pagosDivididos : undefined,
         };
 
         const boton = estado === 'COBRADA' ? $('#btn-cobrar') : $('#btn-suspender');
@@ -631,6 +717,9 @@
     }
 
     function mostrarRecibo(venta, vuelto, recibido) {
+        const pagos = (venta.pagos || []).map((pago) => `
+            <div class="line"><span>${esc(pago.medio_pago)}</span><span>${money(pago.monto)}</span></div>
+        `).join('');
         const items = state.cart.map((it) => `<div class="line">
             <span>${it.cantidad} × ${esc(it.nombre)}</span><span>${money(it.precio * it.cantidad)}</span>
         </div>`).join('');
@@ -640,6 +729,7 @@
             <div class="line"><span>Fecha</span><span>${new Date().toLocaleString('es-AR')}</span></div>
             <div class="line"><span>Estado</span><span>${esc(venta.estado)}</span></div>
             <div class="line"><span>Medio de pago</span><span>${esc(venta.medio_pago_display)}</span></div>
+            ${pagos}
             <div style="border-bottom:1px dashed var(--muted);margin:9px 0"></div>
             ${items}
             <div class="line total"><span>TOTAL</span><span>${money(venta.total)}</span></div>
@@ -704,14 +794,27 @@
     async function cargarCaja() {
         try {
             const data = await api('/pos/api/caja/');
+            state.rubros = data.rubros || [];
+            renderRubrosCaja();
             $('#caja-saldo').textContent = money(data.saldo);
             $('#tabla-caja tbody').innerHTML = (data.movimientos || []).map((m) => `<tr>
                 <td>${esc(m.fecha)}</td>
                 <td><span class="badge ${m.tipo === 'INGRESO' ? 'ok' : 'danger'}">${esc(m.tipo)}</span></td>
-                <td>${esc(m.concepto)}</td><td>${esc(m.medio_pago)}</td>
+                <td>${esc(m.concepto)}</td><td>${esc(m.rubro || '—')}</td><td>${esc(m.medio_pago)}</td>
                 <td>${money(m.monto)}</td>
-            </tr>`).join('') || '<tr><td colspan="5" class="empty-state">Sin movimientos.</td></tr>';
+            </tr>`).join('') || '<tr><td colspan="6" class="empty-state">Sin movimientos.</td></tr>';
         } catch (err) { toast(err.message, 'error'); }
+    }
+
+    function renderRubrosCaja() {
+        const tipo = $('#caja-tipo').value;
+        const rubros = state.rubros.filter((rubro) => rubro.tipo === tipo);
+        $('#caja-rubro').innerHTML =
+            '<option value="">Seleccionar rubro</option>'
+            + optionsHtml(rubros.map((rubro) => ({
+                value: rubro.external_id,
+                label: rubro.nombre,
+            })));
     }
 
     async function registrarCaja(event) {
@@ -719,6 +822,7 @@
         const payload = {
             tipo: $('#caja-tipo').value,
             concepto: $('#caja-concepto').value,
+            rubro_id: $('#caja-rubro').value,
             medio_pago: $('#caja-medio').value,
             monto: $('#caja-monto').value,
         };
@@ -823,10 +927,24 @@
         $('#medio-pago').addEventListener('change', () => {
             calcular();
             actualizarFormularioTarjeta();
+            actualizarCamposPago();
+        });
+        $('#cliente-pos-buscar').addEventListener('input', () => {
+            buscarClientes().catch((err) => toast(err.message, 'error'));
+        });
+        $('#btn-add-split-payment').addEventListener('click', agregarPagoDividido);
+        $('#split-payment-lines').addEventListener('click', (event) => {
+            const button = event.target.closest('[data-remove-split]');
+            if (button) quitarPagoDividido(Number(button.dataset.removeSplit));
         });
         $('#btn-cobrar').addEventListener('click', () => cobrar('COBRADA'));
         $('#btn-suspender').addEventListener('click', () => cobrar('SUSPENDIDA'));
-        $('#btn-limpiar').addEventListener('click', () => { state.cart = []; renderCart(); });
+        $('#btn-limpiar').addEventListener('click', () => {
+            state.cart = [];
+            state.pagosDivididos = [];
+            renderCart();
+            actualizarCamposPago();
+        });
         $('#btn-recargar').addEventListener('click', cargarCatalogo);
         $('#btn-cerrar-qr').addEventListener('click', () => {
             $('#modal-qr-payment').classList.add('hidden');
@@ -837,6 +955,7 @@
 
         $('#btn-recargar-caja').addEventListener('click', cargarCaja);
         $('#form-caja').addEventListener('submit', registrarCaja);
+        $('#caja-tipo').addEventListener('change', renderRubrosCaja);
         $('#btn-imprimir').addEventListener('click', () => window.print());
 
         $('#btn-tema').addEventListener('click', () => {
@@ -866,13 +985,16 @@
 
         $('#tipo-comprobante').innerHTML = optionsHtml(CFG.tipos);
         $('#medio-pago').innerHTML = optionsHtml(CFG.medios);
-        $('#caja-medio').innerHTML = optionsHtml(CFG.medios);
+        $('#caja-medio').innerHTML = optionsHtml(CFG.medios.filter((medio) =>
+            medio.value !== 'MIXTO' && medio.value !== 'CTA_CTE'
+        ));
         if (CFG.usuario && CFG.usuario.nombre) {
             $('#user-chip').textContent = CFG.usuario.nombre;
         }
         restaurarCarritoMercadoPago();
         restaurarPagoQR();
         bindEventos();
+        actualizarCamposPago();
         renderCart();
         if (qrPaymentData) mostrarPagoQR(qrPaymentData);
         cargarCatalogo();

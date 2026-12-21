@@ -1,5 +1,6 @@
 {% extends 'base.html' %}
 {% load static %}
+{% load l10n %}
 {% load imagen_tags %}
 
 {% block extra_css %}
@@ -39,68 +40,76 @@
         align-items: center;
         justify-content: center;
     }
-    .carousel-item-color.has-variant-image {
+    .carousel-item-color.active { border: 3px solid #8b0000; }
+    .carousel-item-color.has-pattern-swatch {
         background-position: center;
         background-size: cover;
     }
-    .carousel-item-color.active { border: 3px solid #8b0000; }
     .carousel-spacer { flex: 0 0 calc(50% - 25px - 15px); }
+    .product-page-mobile { background: #fff; }
+    .main-img-mobile {
+        display: block;
+        width: 100%;
+        aspect-ratio: 4/5;
+        object-fit: contain;
+        object-position: center;
+        background: #f8f8f8;
+    }
+    .virtual-try-on {
+        margin-top: 28px;
+        padding: 20px;
+        border: 1px solid #e8e8e8;
+        border-radius: 8px;
+        background: #fafafa;
+    }
+    .vton-preview-image {
+        display: block;
+        width: min(100%, 220px);
+        max-height: 280px;
+        margin-top: 12px;
+        object-fit: contain;
+        background: #fff;
+    }
+    .vton-preview-image[hidden] { display: none; }
+    .vton-upload-zone {
+        padding: 18px;
+        border: 2px dashed #bbb;
+        border-radius: 8px;
+        background: #fff;
+        text-align: center;
+        transition: border-color 0.15s ease, background-color 0.15s ease;
+    }
+    .vton-upload-zone.drag-over {
+        border-color: #5a0000;
+        background: #fff8f8;
+    }
+    .vton-camera-video {
+        display: block;
+        width: min(100%, 360px);
+        max-height: 60vh;
+        margin: 12px auto 0;
+        background: #111;
+    }
+    .vton-camera-video[hidden] { display: none; }
+    .vton-result-image {
+        display: block;
+        width: min(100%, 360px);
+        max-height: 60vh;
+        margin: 12px auto 0;
+        object-fit: contain;
+        background: #fff;
+    }
+    .vton-result-image[hidden] { display: none; }
+    .vton-status { min-height: 1.5em; }
 
-    /* NEW PREMIUM MOBILE STYLES */
     @media (max-width: 991px) {
-        .product-page-mobile { background: #fff; padding-bottom: 120px; }
-        
-        .gallery-container { position: relative; width: 100%; }
-        .main-img-mobile { width: 100%; aspect-ratio: 4/5; object-fit: cover; }
-        .discount-badge-gallery { position: absolute; top: 15px; left: 15px; background: #d35400; color: white; padding: 4px 12px; font-weight: 900; font-size: 0.7rem; border-radius: 2px; z-index: 10; }
-        
-        .thumbs-overlaid { position: absolute; bottom: 20px; left: 20px; display: flex; gap: 10px; z-index: 15; }
-        .thumb-mobile { width: 55px; height: 55px; border-radius: 4px; border: 2px solid rgba(255,255,255,0.8); overflow: hidden; background: #fff; }
-        .thumb-mobile.active { border-color: #8b0000; }
-        .thumb-mobile img { width: 100%; height: 100%; object-fit: cover; }
-
-        .flash-sale-timer-banner {
-            background: #b03a2e;
-            color: white;
-            padding: 12px 20px;
-            display: flex;
-            justify-content: space-between;
-            align-items: center;
-            font-weight: 800;
-            text-transform: uppercase;
-            font-size: 0.75rem;
-        }
-
+        .product-page-mobile { padding-bottom: 120px; }
+        .gallery-container { position: relative; width: 100%; overflow: hidden; }
         .product-content-mobile { padding: 25px 20px; }
         .mobile-prod-title { font-size: 1.3rem; font-weight: 800; text-transform: uppercase; margin-bottom: 5px; color: #111; }
-        .mobile-prod-rating { display: flex; align-items: center; gap: 5px; color: #d4af37; font-size: 0.7rem; margin-bottom: 15px; }
-        .mobile-prod-rating span { color: #888; font-weight: 700; margin-left: 5px; }
-
         .mobile-price-row { display: flex; align-items: baseline; gap: 12px; margin-bottom: 20px; }
         .mobile-current-price { font-size: 1.8rem; font-weight: 900; color: #8b0000; }
-        .mobile-old-price { font-size: 1.1rem; color: #bbb; text-decoration: line-through; font-weight: 600; }
-
-        .mobile-urgency { display: flex; align-items: center; gap: 8px; font-size: 0.7rem; font-weight: 700; margin-bottom: 8px; }
-        .mobile-urgency i { font-size: 0.9rem; }
-        .text-urgency { color: #8b0000; }
-
         .selector-label-mobile { font-size: 0.65rem; font-weight: 900; text-transform: uppercase; color: #888; margin-bottom: 8px; display: block; letter-spacing: 1px; }
-
-        .bundle-section-mobile { background: #f8f8f8; padding: 20px; margin-top: 35px; border-radius: 8px; }
-        .bundle-title { font-size: 0.65rem; font-weight: 900; color: #999; text-transform: uppercase; margin-bottom: 15px; letter-spacing: 0.5px; }
-        .bundle-flex-container { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
-        .bundle-images-side { display: flex; align-items: center; gap: 5px; flex: 1; }
-        .bundle-item-img { width: 55px; height: 75px; object-fit: cover; border-radius: 2px; background: #fff; border: 1px solid #eee; }
-        .bundle-plus { font-size: 1rem; color: #ccc; font-weight: 300; }
-        .bundle-info-side { text-align: right; min-width: 100px; }
-        .bundle-price-total { font-size: 1.2rem; font-weight: 900; color: #8b0000; display: block; margin-bottom: 8px; }
-        .bundle-btn-save { background: #4a0000; color: white; border: none; padding: 8px 12px; font-size: 0.55rem; font-weight: 900; text-transform: uppercase; border-radius: 2px; white-space: nowrap; }
-
-        .review-card-mobile { background: white; border: 1px solid #f0f0f0; padding: 15px; border-radius: 8px; margin-top: 15px; }
-        .review-user-row { display: flex; align-items: center; gap: 10px; margin-bottom: 10px; }
-        .user-initials { width: 35px; height: 35px; background: #eee; border-radius: 50%; display: flex; align-items: center; justify-content: center; font-size: 0.75rem; font-weight: 800; color: #555; }
-        .user-name { font-size: 0.8rem; font-weight: 800; }
-
         .mobile-sticky-btn-wrapper {
             position: fixed;
             bottom: 60px;
@@ -112,10 +121,46 @@
             z-index: 1040;
         }
         .add-to-cart-sticky { background: #5a0000; color: white; border: none; width: 100%; padding: 15px; font-weight: 900; font-size: 0.9rem; text-transform: uppercase; display: flex; align-items: center; justify-content: center; gap: 12px; border-radius: 4px; }
+        .add-to-cart-sticky:disabled { background: #777; cursor: not-allowed; }
         .whatsapp-float { bottom: 140px !important; z-index: 1100 !important; }
     }
 
-    @media (min-width: 992px) { .mobile-only { display: none !important; } }
+    @media (min-width: 992px) {
+        .product-page-mobile {
+            display: grid;
+            grid-template-columns: minmax(0, 1.05fr) minmax(360px, 0.95fr);
+            align-items: start;
+            gap: 40px;
+            max-width: 1240px;
+            margin: 32px auto;
+            padding: 0 24px 48px;
+        }
+        .gallery-container {
+            grid-column: 1;
+            grid-row: 1 / span 2;
+            position: sticky;
+            top: 125px;
+            overflow: hidden;
+            border-radius: 8px;
+            background: #f8f8f8;
+        }
+        .main-img-mobile { max-height: calc(100vh - 150px); }
+        .product-content-mobile { grid-column: 2; grid-row: 1; padding: 8px 0; }
+        .mobile-prod-title { font-size: 2rem; text-transform: none; margin-bottom: 12px; }
+        .mobile-current-price { font-size: 2rem; }
+        .selector-label-mobile { font-size: 0.75rem; }
+        .color-carousel-wrapper { margin-left: 0 !important; margin-right: 0 !important; }
+        .mobile-sticky-btn-wrapper {
+            grid-column: 2;
+            grid-row: 2;
+            position: static;
+            width: auto;
+            padding: 0;
+            background: transparent;
+            box-shadow: none;
+            z-index: auto;
+        }
+    }
 </style>
 {% endblock %}
 
@@ -124,47 +169,27 @@
     
     <!-- GALLERY -->
     <div class="gallery-container">
-        <span class="discount-badge-gallery">65% OFF</span>
         {% if producto.imagen.name %}
             <img src="{{ producto.imagen|imagen_url }}" alt="{{ producto.nombre }}" class="main-img-mobile" id="mainImg">
+        {% elif opciones_color.0.imagen %}
+            <img src="{{ opciones_color.0.imagen|imagen_url }}" alt="{{ producto.nombre }} - {{ opciones_color.0.nombre }}" class="main-img-mobile" id="mainImg">
+        {% elif opciones_color.0.imagen_static %}
+            <img src="{% static opciones_color.0.imagen_static %}" alt="{{ producto.nombre }} - {{ opciones_color.0.nombre }}" class="main-img-mobile" id="mainImg">
         {% else %}
             <div class="main-img-mobile d-flex align-items-center justify-content-center bg-light">
-                <i class="fas fa-image fa-3x text-muted"></i>
+                <span class="text-muted">Imagen no disponible</span>
             </div>
         {% endif %}
-
-        <div class="thumbs-overlaid">
-            <div class="thumb-mobile active"><img src="{{ producto.imagen|imagen_url }}"></div>
-            <div class="thumb-mobile"><img src="https://images.unsplash.com/photo-1594932224828-b4b059b6f68e?q=80&w=200"></div>
-            <div class="thumb-mobile"><img src="https://images.unsplash.com/photo-1598454061631-40ef993ba39d?q=80&w=200"></div>
-        </div>
-    </div>
-
-    <!-- FLASH SALE BANNER -->
-    <div class="flash-sale-timer-banner">
-        <span><i class="fas fa-bolt me-2"></i> LA OFERTA TERMINA EN:</span>
-        <span class="flash-timer">04:22:58</span>
     </div>
 
     <div class="product-content-mobile">
         <h1 class="mobile-prod-title">{{ producto.nombre }}</h1>
-        <div class="mobile-prod-rating">
-            <i class="fas fa-star"></i><i class="fas fa-star"></i><i class="fas fa-star"></i><i class="fas fa-star"></i><i class="fas fa-star"></i>
-            <span>(428 OPINIONES)</span>
-        </div>
+        {% if producto.descripcion %}
+        <p class="text-muted">{{ producto.descripcion }}</p>
+        {% endif %}
 
         <div class="mobile-price-row">
             <span class="mobile-current-price">${{ producto.precio }}</span>
-            <span class="mobile-old-price">$129.99</span>
-        </div>
-
-        <div class="mobile-urgency text-urgency">
-            <i class="fas fa-chart-line"></i>
-            <span>15 vendidos en la última hora</span>
-        </div>
-        <div class="mobile-urgency text-danger">
-            <i class="fas fa-exclamation-triangle"></i>
-            <span>¡Solo quedan 5 unidades - Alta demanda!</span>
         </div>
 
         <hr class="my-4" style="border-color: #eee;">
@@ -179,7 +204,9 @@
                      data-name="{{ opcion.nombre }}"
                      data-id="{{ opcion.color.id }}"
                      data-color="{{ opcion.color.hex_code }}"
-                     {% if opcion.imagen %}data-image="{{ opcion.imagen|imagen_url }}"{% endif %}
+                     data-talles="{{ opcion.talles_ids|join:',' }}"
+                     {% if opcion.imagen %}data-image="{{ opcion.imagen|imagen_url }}"{% elif opcion.imagen_static %}data-image="{% static opcion.imagen_static %}"{% endif %}
+                     {% if opcion.swatch_static %}data-swatch="{% static opcion.swatch_static %}"{% endif %}
                      role="button"
                      tabindex="0"
                      aria-label="{{ opcion.nombre }}"></div>
@@ -191,89 +218,109 @@
         <!-- SIZE SELECTOR -->
         <div class="d-flex justify-content-between align-items-center mt-4 mb-3">
             <span class="selector-label-mobile mb-0">TALLE:</span>
-            <a href="#" style="font-size: 0.65rem; color: #888; font-weight: 800; text-decoration: underline;">GUÍA DE TALLES</a>
         </div>
         <div class="horizontal-scroll" style="display: flex; gap: 10px; overflow-x: auto; padding: 10px 0; scrollbar-width: none;">
-            {% for talle in talles_disponibles %}
+            {% for talle_data in talles_con_medidas %}
             <button class="btn btn-outline-secondary talle-opt {% if forloop.first %}active{% endif %}" 
-                    data-id="{{ talle.id }}"
+                    data-id="{{ talle_data.talle.id }}"
+                    data-size-label="{{ talle_data.talle.abbreviation }}"
+                    data-chest-width="{{ talle_data.ancho_pecho_cm|default_if_none:''|unlocalize }}"
+                    data-length="{{ talle_data.largo_cm|default_if_none:''|unlocalize }}"
                     style="min-width: 60px; border-radius: 4px; font-weight: 800;">
-                {{ talle.abbreviation }}
+                {{ talle_data.talle.abbreviation }}
             </button>
             {% endfor %}
         </div>
 
-        <!-- BUNDLE SECTION -->
-        <div class="bundle-section-mobile">
-            <p class="bundle-title">COMPRADOS JUNTOS HABITUALMENTE</p>
-            <div class="bundle-flex-container">
-                <div class="bundle-images-side">
-                    <img src="{{ producto.imagen|imagen_url }}" class="bundle-item-img">
-                    <span class="bundle-plus">+</span>
-                    <img src="https://images.unsplash.com/photo-1542272604-787c3835535d?q=80&w=200" class="bundle-item-img">
-                    <span class="bundle-plus">+</span>
-                    <img src="https://images.unsplash.com/photo-1598454061631-40ef993ba39d?q=80&w=200" class="bundle-item-img">
+        <section class="virtual-try-on mt-3" aria-labelledby="sizeGuideTitle">
+            <h2 id="sizeGuideTitle" class="h6 mb-2">Compará el calce con una prenda tuya</h2>
+            <p class="small text-muted mb-3">
+                Extendé una remera o chomba que te quede bien y medí de axila a axila y desde el hombro hasta el ruedo.
+                Las medidas se muestran en plano, no alrededor del cuerpo.
+            </p>
+            <div class="row g-2">
+                <div class="col-6">
+                    <label class="form-label small mb-1" for="referenceChestWidth">Ancho de pecho (cm)</label>
+                    <input id="referenceChestWidth" class="form-control form-control-sm" type="number"
+                           min="1" max="200" step="0.1" inputmode="decimal" placeholder="Ej. 52">
                 </div>
-                <div class="bundle-info-side">
-                    <span class="bundle-price-total">$89.97</span>
-                    <button class="bundle-btn-save">AGREGAR COMBO</button>
+                <div class="col-6">
+                    <label class="form-label small mb-1" for="referenceGarmentLength">Largo (cm)</label>
+                    <input id="referenceGarmentLength" class="form-control form-control-sm" type="number"
+                           min="1" max="200" step="0.1" inputmode="decimal" placeholder="Ej. 70">
                 </div>
             </div>
-        </div>
+            <p id="sizeFitComparison" class="small mt-3 mb-0" role="status" aria-live="polite">
+                {% if talles_con_medidas %}
+                    Elegí un talle y cargá las medidas de tu prenda para compararlos.
+                {% else %}
+                    Todavía no hay medidas cargadas para esta prenda. Consultá al local antes de elegir el talle.
+                {% endif %}
+            </p>
+        </section>
 
-        <!-- REVIEWS SECTION -->
-        <div class="mt-5">
-            <a href="#" class="d-flex justify-content-between align-items-center text-dark text-decoration-none">
-                <h6 class="fw-black m-0" style="font-size: 0.8rem; font-weight: 900; letter-spacing: 0.5px;">OPINIONES DE CLIENTES</h6>
-                <i class="fas fa-chevron-right text-muted"></i>
-            </a>
-            <div class="review-card-mobile">
-                <div class="review-user-row">
-                    <div class="user-initials">JD</div>
-                    <span class="user-name">James D.</span>
-                    <i class="fas fa-check-circle text-primary ms-auto" style="font-size: 0.7rem;"></i>
+        {% if opciones_color %}
+        <section class="virtual-try-on" aria-labelledby="vtonTitle">
+            <h2 id="vtonTitle" class="h5 mb-2">Probador virtual</h2>
+            <p class="text-muted mb-3">
+                La imagen generada es orientativa: la IA no respeta de forma fiable el talle ni el largo real.
+                Usá la comparación de medidas de arriba para evaluar el calce.
+            </p>
+            {% if user.is_authenticated %}
+            <label class="form-label fw-bold" for="vtonImage">Tu foto</label>
+            <div id="vtonDropZone" class="vton-upload-zone">
+                <p class="mb-3">Arrastrá y soltá una foto acá, o elegí cómo cargarla.</p>
+                <div class="d-flex flex-wrap justify-content-center gap-2">
+                    <button id="vtonChoosePhoto" class="btn btn-outline-dark" type="button">Elegir una foto</button>
+                    <button id="vtonOpenCamera" class="btn btn-outline-dark" type="button">Abrir cámara</button>
                 </div>
-                <div style="color: #d4af37; font-size: 0.65rem; margin-bottom: 10px;">
-                    <i class="fas fa-star"></i><i class="fas fa-star"></i><i class="fas fa-star"></i><i class="fas fa-star"></i><i class="fas fa-star"></i>
-                </div>
-                <p style="font-size: 0.75rem; color: #555; line-height: 1.5;">¡Calidad excelente! El talle es perfecto y la tela se siente increíblemente premium.</p>
             </div>
-        </div>
+            <input id="vtonImage" type="file" accept="image/jpeg,image/png,image/webp" hidden>
+            <input id="vtonCameraFallback" type="file" accept="image/*" capture="user" hidden>
+            <video id="vtonCameraVideo" class="vton-camera-video" autoplay playsinline hidden></video>
+            <div class="d-flex justify-content-center gap-2 mt-2">
+                <button id="vtonCapturePhoto" class="btn btn-dark" type="button" hidden>Tomar foto</button>
+                <button id="vtonCloseCamera" class="btn btn-outline-secondary" type="button" hidden>Cerrar cámara</button>
+            </div>
+            <p class="small text-muted mt-2 mb-0">La foto se envía a Wavespeed AI para generar la prueba virtual.</p>
+            <img id="vtonPreview" class="vton-preview-image" alt="Vista previa de tu foto" hidden>
+            <button id="vtonGenerate" class="btn btn-dark w-100 mt-3" type="button" disabled>
+                Probar esta prenda
+            </button>
+            <p id="vtonStatus" class="vton-status small mt-3 mb-0" role="status" aria-live="polite"></p>
+            <img id="vtonResult" class="vton-result-image" alt="Resultado del probador virtual" hidden>
+            {% else %}
+            <p>Para subir una foto y probar la prenda necesitás iniciar sesión.</p>
+            <a class="btn btn-dark" href="{% url 'login_cliente' %}?next={{ request.path|urlencode }}">
+                Iniciar sesión para usar el probador
+            </a>
+            {% endif %}
+        </section>
+        {% endif %}
     </div>
 
     <!-- STICKY ADD TO CART -->
-    <div class="mobile-sticky-btn-wrapper mobile-only">
-        <button id="addToCartBtn" class="add-to-cart-sticky">
+    <div class="mobile-sticky-btn-wrapper">
+        <button id="addToCartBtn" class="add-to-cart-sticky"
+                {% if not opciones_color or not talles_disponibles %}disabled{% endif %}>
             <i class="fas fa-shopping-bag"></i>
-            AÑADIR AL CARRITO
+            {% if opciones_color and talles_disponibles %}AÑADIR AL CARRITO{% else %}SIN STOCK DISPONIBLE{% endif %}
         </button>
     </div>
 
 </div>
 
 <script>
-    // Thumbnail logic
-    document.querySelectorAll('.thumb-mobile').forEach(thumb => {
-        thumb.addEventListener('click', function() {
-            const img = this.querySelector('img');
-            if (img && document.getElementById('mainImg')) {
-                document.getElementById('mainImg').src = img.src;
-                document.querySelectorAll('.thumb-mobile').forEach(t => t.classList.remove('active'));
-                this.classList.add('active');
-            }
-        });
-    });
-
     // 3D Color Carousel Logic
     const carousel = document.getElementById('colorCarousel');
     const items = document.querySelectorAll('.carousel-item-color');
     const nameTxt = document.getElementById('selectedColorName');
 
-    // Apply colors from data-color attribute to avoid IDE errors
+    // Use fabric samples for swatches and full garment photos in the gallery.
     items.forEach(item => {
-        if (item.dataset.image) {
-            item.style.backgroundImage = `url("${item.dataset.image}")`;
-            item.classList.add('has-variant-image');
+        if (item.dataset.swatch) {
+            item.style.backgroundImage = `url("${item.dataset.swatch}")`;
+            item.classList.add('has-pattern-swatch');
         } else if (item.dataset.color) {
             item.style.backgroundColor = item.dataset.color;
         }
@@ -281,7 +328,54 @@
     let selColor = "{{ colores_disponibles.0.id|default:'' }}";
     let selTalle = "{{ talles_disponibles.0.id|default:'' }}";
     const defaultProductImage = "{{ producto.imagen|imagen_url }}";
-    const firstThumbImage = document.querySelector('.thumb-mobile img');
+    const sizeButtons = Array.from(document.querySelectorAll('.talle-opt'));
+    const referenceChestWidth = document.getElementById('referenceChestWidth');
+    const referenceGarmentLength = document.getElementById('referenceGarmentLength');
+    const sizeFitComparison = document.getElementById('sizeFitComparison');
+
+    function updateSizeFitComparison() {
+        if (!sizeFitComparison) return;
+        const selectedButton = sizeButtons.find(button => button.dataset.id === selTalle);
+        if (!selectedButton) {
+            sizeFitComparison.textContent = 'Elegí un talle disponible para comparar.';
+            return;
+        }
+        const garmentChest = Number(selectedButton.dataset.chestWidth);
+        const garmentLength = Number(selectedButton.dataset.length);
+        const referenceChest = Number(referenceChestWidth?.value);
+        const referenceLength = Number(referenceGarmentLength?.value);
+        const differences = [];
+
+        if (referenceChestWidth?.value && garmentChest > 0) {
+            const difference = garmentChest - referenceChest;
+            differences.push(
+                `ancho de pecho ${difference > 0 ? '+' : ''}${difference.toFixed(1)} cm`,
+            );
+        }
+        if (referenceGarmentLength?.value && garmentLength > 0) {
+            const difference = garmentLength - referenceLength;
+            differences.push(
+                `largo ${difference > 0 ? '+' : ''}${difference.toFixed(1)} cm`,
+            );
+        }
+        if (differences.length) {
+            sizeFitComparison.textContent =
+                `Talle ${selectedButton.dataset.sizeLabel}: ${differences.join(' · ')} respecto de tu prenda de referencia.`;
+        } else if (garmentChest > 0 || garmentLength > 0) {
+            const garmentMeasurements = [];
+            if (garmentChest > 0) garmentMeasurements.push(`pecho ${garmentChest.toFixed(1)} cm`);
+            if (garmentLength > 0) garmentMeasurements.push(`largo ${garmentLength.toFixed(1)} cm`);
+            sizeFitComparison.textContent =
+                `Medidas del talle ${selectedButton.dataset.sizeLabel}: ${garmentMeasurements.join(' · ')}. Cargá las de tu prenda para compararlas.`;
+        } else {
+            sizeFitComparison.textContent =
+                `No hay medidas cargadas para el talle ${selectedButton.dataset.sizeLabel}. Consultá al local antes de elegir.`;
+        }
+    }
+
+    [referenceChestWidth, referenceGarmentLength].forEach(input => {
+        input?.addEventListener('input', updateSizeFitComparison);
+    });
 
     function updateMainImage(imageUrl, alt) {
         let image = document.getElementById('mainImg');
@@ -310,14 +404,50 @@
             placeholder.appendChild(icon);
             image.replaceWith(placeholder);
         }
-        if (firstThumbImage && (imageUrl || defaultProductImage)) {
-            firstThumbImage.src = imageUrl || defaultProductImage;
+    }
+
+    function updateAvailableSizes(colorItem) {
+        const availableSizes = new Set(
+            (colorItem.dataset.talles || '').split(',').filter(Boolean),
+        );
+        let selectedButton = null;
+
+        sizeButtons.forEach(button => {
+            const isAvailable = availableSizes.has(button.dataset.id);
+            button.hidden = !isAvailable;
+            button.disabled = !isAvailable;
+            if (isAvailable && button.classList.contains('active')) {
+                selectedButton = button;
+            } else if (!isAvailable) {
+                button.classList.remove('active');
+            }
+        });
+
+        if (!selectedButton) {
+            selectedButton = sizeButtons.find(button => !button.hidden);
         }
+        if (selectedButton) {
+            sizeButtons.forEach(button => button.classList.remove('active'));
+            selectedButton.classList.add('active');
+            selTalle = selectedButton.dataset.id;
+        } else {
+            selTalle = '';
+        }
+        updateSizeFitComparison();
     }
 
     function selectColor(item) {
+        const selectedTryOnResult = document.getElementById('vtonResult');
+        if (selColor && selColor !== item.dataset.id && selectedTryOnResult) {
+            selectedTryOnResult.hidden = true;
+            const tryOnStatus = document.getElementById('vtonStatus');
+            if (tryOnStatus) {
+                tryOnStatus.textContent = '';
+            }
+        }
         selColor = item.dataset.id;
         nameTxt.textContent = item.dataset.name.toUpperCase();
+        updateAvailableSizes(item);
         updateMainImage(
             item.dataset.image || defaultProductImage,
             "{{ producto.nombre|escapejs }} - " + item.dataset.name,
@@ -370,7 +500,6 @@
         // Initial set
         setTimeout(() => {
             if(items.length > 0) {
-                items[0].scrollIntoView({ behavior: 'auto', block: 'nearest', inline: 'center' });
                 updateCarousel();
             }
         }, 300);
@@ -382,8 +511,11 @@
             document.querySelectorAll('.talle-opt').forEach(b => b.classList.remove('active'));
             this.classList.add('active');
             selTalle = this.dataset.id;
+            updateSizeFitComparison();
         });
     });
+
+    updateSizeFitComparison();
 
     // Cart logic
     document.getElementById('addToCartBtn').addEventListener('click', async function() {
@@ -397,14 +529,201 @@
         } catch (e) { alert("Error al añadir"); btn.innerHTML = orig; btn.disabled = false; }
     });
 
-    // Timer logic
-    let timerVal = 15778;
-    setInterval(() => {
-        timerVal--;
-        let h = Math.floor(timerVal / 3600); let m = Math.floor((timerVal % 3600) / 60); let s = timerVal % 60;
-        const el = document.querySelector('.flash-timer');
-        if (el) el.textContent = `${String(h).padStart(2,'0')}:${String(m).padStart(2,'0')}:${String(s).padStart(2,'0')}`;
-    }, 1000);
+    const vtonImageInput = document.getElementById('vtonImage');
+    const vtonGenerateButton = document.getElementById('vtonGenerate');
+    const vtonStatus = document.getElementById('vtonStatus');
+    const vtonPreview = document.getElementById('vtonPreview');
+    const vtonResult = document.getElementById('vtonResult');
+    const vtonDropZone = document.getElementById('vtonDropZone');
+    const vtonCameraFallback = document.getElementById('vtonCameraFallback');
+    const vtonCameraVideo = document.getElementById('vtonCameraVideo');
+    const vtonCaptureButton = document.getElementById('vtonCapturePhoto');
+    const vtonCloseCameraButton = document.getElementById('vtonCloseCamera');
+    let vtonUserImage = '';
+    let vtonCameraStream = null;
+
+    if (vtonImageInput && vtonGenerateButton) {
+        function setVtonUserImage(imageData) {
+            vtonUserImage = imageData;
+            vtonPreview.src = imageData;
+            vtonPreview.hidden = false;
+            vtonResult.hidden = true;
+            vtonGenerateButton.disabled = false;
+            vtonStatus.textContent = 'Foto lista. Ahora podés probar la prenda.';
+        }
+
+        function processVtonFile(file) {
+            stopVtonCamera();
+            vtonUserImage = '';
+            vtonGenerateButton.disabled = true;
+            vtonResult.hidden = true;
+            vtonStatus.textContent = '';
+
+            if (!file) {
+                vtonPreview.hidden = true;
+                return;
+            }
+            if (!['image/jpeg', 'image/png', 'image/webp'].includes(file.type)) {
+                vtonStatus.textContent = 'Elegí una imagen JPG, PNG o WEBP.';
+                vtonImageInput.value = '';
+                vtonPreview.hidden = true;
+                return;
+            }
+            if (file.size > 10 * 1024 * 1024) {
+                vtonStatus.textContent = 'La foto debe pesar menos de 10 MB.';
+                vtonImageInput.value = '';
+                vtonPreview.hidden = true;
+                return;
+            }
+
+            const objectUrl = URL.createObjectURL(file);
+            const sourceImage = new Image();
+            sourceImage.onload = () => {
+                URL.revokeObjectURL(objectUrl);
+                const scale = Math.min(1, 1200 / Math.max(sourceImage.width, sourceImage.height));
+                const canvas = document.createElement('canvas');
+                canvas.width = Math.round(sourceImage.width * scale);
+                canvas.height = Math.round(sourceImage.height * scale);
+                const context = canvas.getContext('2d');
+                if (!context) {
+                    vtonStatus.textContent = 'No se pudo procesar la foto en este navegador.';
+                    return;
+                }
+                context.drawImage(sourceImage, 0, 0, canvas.width, canvas.height);
+                setVtonUserImage(canvas.toDataURL('image/jpeg', 0.86));
+            };
+            sourceImage.onerror = () => {
+                URL.revokeObjectURL(objectUrl);
+                vtonStatus.textContent = 'No se pudo abrir la imagen. Probá con otra foto.';
+                vtonImageInput.value = '';
+                vtonPreview.hidden = true;
+            };
+            sourceImage.src = objectUrl;
+        }
+
+        function stopVtonCamera() {
+            if (vtonCameraStream) {
+                vtonCameraStream.getTracks().forEach(track => track.stop());
+                vtonCameraStream = null;
+            }
+            vtonCameraVideo.srcObject = null;
+            vtonCameraVideo.hidden = true;
+            vtonCaptureButton.hidden = true;
+            vtonCloseCameraButton.hidden = true;
+        }
+
+        document.getElementById('vtonChoosePhoto').addEventListener('click', () => {
+            vtonImageInput.click();
+        });
+        vtonDropZone.addEventListener('click', event => {
+            if (!event.target.closest('button')) {
+                vtonImageInput.click();
+            }
+        });
+        vtonImageInput.addEventListener('change', () => {
+            const file = vtonImageInput.files[0];
+            vtonImageInput.value = '';
+            processVtonFile(file);
+        });
+        vtonCameraFallback.addEventListener('change', () => {
+            const file = vtonCameraFallback.files[0];
+            vtonCameraFallback.value = '';
+            processVtonFile(file);
+        });
+
+        vtonDropZone.addEventListener('dragover', event => {
+            event.preventDefault();
+            vtonDropZone.classList.add('drag-over');
+        });
+        vtonDropZone.addEventListener('dragleave', () => {
+            vtonDropZone.classList.remove('drag-over');
+        });
+        vtonDropZone.addEventListener('drop', event => {
+            event.preventDefault();
+            vtonDropZone.classList.remove('drag-over');
+            processVtonFile(event.dataTransfer.files[0]);
+        });
+
+        document.getElementById('vtonOpenCamera').addEventListener('click', async () => {
+            if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+                vtonCameraFallback.click();
+                return;
+            }
+            try {
+                vtonCameraStream = await navigator.mediaDevices.getUserMedia({
+                    video: { facingMode: 'user' },
+                    audio: false,
+                });
+                vtonCameraVideo.srcObject = vtonCameraStream;
+                vtonCameraVideo.hidden = false;
+                vtonCaptureButton.hidden = false;
+                vtonCloseCameraButton.hidden = false;
+                await vtonCameraVideo.play();
+            } catch (error) {
+                stopVtonCamera();
+                vtonStatus.textContent = 'No se pudo acceder a la cámara. Permití el acceso o elegí una foto.';
+            }
+        });
+        vtonCaptureButton.addEventListener('click', () => {
+            const width = vtonCameraVideo.videoWidth;
+            const height = vtonCameraVideo.videoHeight;
+            if (!width || !height) {
+                vtonStatus.textContent = 'La cámara todavía no está lista. Esperá un momento e intentá de nuevo.';
+                return;
+            }
+            const scale = Math.min(1, 1200 / Math.max(width, height));
+            const canvas = document.createElement('canvas');
+            canvas.width = Math.round(width * scale);
+            canvas.height = Math.round(height * scale);
+            const context = canvas.getContext('2d');
+            if (!context) {
+                vtonStatus.textContent = 'No se pudo procesar la foto en este navegador.';
+                return;
+            }
+            context.drawImage(vtonCameraVideo, 0, 0, canvas.width, canvas.height);
+            setVtonUserImage(canvas.toDataURL('image/jpeg', 0.86));
+            stopVtonCamera();
+        });
+        vtonCloseCameraButton.addEventListener('click', stopVtonCamera);
+        window.addEventListener('pagehide', stopVtonCamera);
+
+        window.addEventListener('dragover', event => event.preventDefault());
+        window.addEventListener('drop', event => event.preventDefault());
+
+        vtonGenerateButton.addEventListener('click', async () => {
+            if (!vtonUserImage || !selColor) {
+                vtonStatus.textContent = 'Elegí una foto y un color antes de continuar.';
+                return;
+            }
+
+            vtonGenerateButton.disabled = true;
+            vtonStatus.textContent = 'Generando la prueba virtual. Puede tardar hasta dos minutos...';
+            vtonResult.hidden = true;
+            try {
+                const response = await fetch("{% url 'vton_generate' %}", {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({
+                        user_image: vtonUserImage,
+                        producto_id: "{{ producto.id }}",
+                        color_id: selColor,
+                    }),
+                });
+                const result = await response.json();
+                if (!response.ok || !result.success) {
+                    throw new Error(result.message || 'No se pudo generar la prueba virtual.');
+                }
+                vtonResult.src = result.result_url;
+                vtonResult.hidden = false;
+                vtonStatus.textContent = '¡Listo! Esta es la prueba de la prenda.';
+            } catch (error) {
+                vtonStatus.textContent = error.message || 'No se pudo generar la prueba virtual.';
+            } finally {
+                vtonGenerateButton.disabled = false;
+            }
+        });
+    }
+
 </script>
 
 <style>

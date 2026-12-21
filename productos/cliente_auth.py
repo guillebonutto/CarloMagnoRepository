@@ -6,6 +6,7 @@ from django.contrib.auth.decorators import login_required
 from django.contrib.auth.models import User
 from django.contrib import messages
 from django.db import transaction
+from django.utils.http import url_has_allowed_host_and_scheme
 from .models import Cliente, Direccion
 from django import forms
 
@@ -216,7 +217,13 @@ def login_cliente(request):
                 messages.success(request, f'¡Bienvenido de nuevo, {user.first_name}!')
                 
                 # Redirigir a la página anterior o al perfil
-                next_url = request.GET.get('next', 'inicio')
+                next_url = request.GET.get('next')
+                if not next_url or not url_has_allowed_host_and_scheme(
+                    next_url,
+                    allowed_hosts={request.get_host()},
+                    require_https=request.is_secure(),
+                ):
+                    next_url = 'inicio'
                 return redirect(next_url)
             else:
                 messages.error(request, 'Usuario o contraseña incorrectos')

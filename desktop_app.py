@@ -9,7 +9,7 @@ import threading
 import tkinter as tk
 from tkinter import ttk, messagebox
 from datetime import timedelta
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 from pathlib import Path
 
 BASE_DIR = Path(getattr(sys, '_MEIPASS', Path(__file__).resolve().parent))
@@ -35,12 +35,14 @@ from django.utils import timezone
 from productos.erp_services import registrar_venta_pos
 from productos.models import (
     Color,
+    Cliente,
     MovimientoCaja,
     MovimientoStock,
     Producto,
     ProductoStock,
     Talle,
     Venta,
+    RubroCaja,
 )
 
 try:
@@ -343,16 +345,40 @@ class CarloMagnoERP(BaseWindow):
         self.pos_tipo_cb.pack(fill='x', pady=(2, 8))
 
         tk.Label(right, text='Medio de Pago Principal:', bg='#ffffff', font=('Segoe UI', 9)).pack(anchor='w')
-        self.pos_pago_cb = ttk.Combobox(right, values=['EFECTIVO', 'DEBITO', 'CREDITO', 'TRANSFERENCIA', 'CTA_CTE'], state='readonly')
+        self.pos_pago_cb = ttk.Combobox(
+            right,
+            values=['EFECTIVO', 'TRANSFERENCIA', 'CTA_CTE', 'MIXTO'],
+            state='readonly',
+        )
         self.pos_pago_cb.set('EFECTIVO')
         self.pos_pago_cb.pack(fill='x', pady=(2, 8))
+        self.pos_pago_cb.bind('<<ComboboxSelected>>', lambda *_: self._update_vuelto())
+
+        tk.Label(right, text='Cliente (para cuenta corriente):', bg='#ffffff', font=('Segoe UI', 9)).pack(anchor='w')
+        self.pos_clientes = list(Cliente.objects.order_by('apellidos', 'nombre'))
+        self.pos_clientes_by_label = {
+            f'{cliente.apellidos}, {cliente.nombre}': cliente
+            for cliente in self.pos_clientes
+        }
+        self.pos_cliente_cb = ttk.Combobox(
+            right,
+            values=list(self.pos_clientes_by_label),
+            state='readonly',
+        )
+        self.pos_cliente_cb.pack(fill='x', pady=(2, 8))
 
         tk.Label(right, text='Descuento ($):', bg='#ffffff', font=('Segoe UI', 9)).pack(anchor='w')
         self.pos_desc_var = tk.StringVar(value='0')
         self.pos_desc_var.trace_add('write', lambda *_: self._render_pos_cart())
         tk.Entry(right, textvariable=self.pos_desc_var).pack(fill='x', pady=(2, 8))
 
-        tk.Label(right, text='Importe Recibido ($):', bg='#ffffff', font=('Segoe UI', 9)).pack(anchor='w')
+        self.pos_recibido_label = tk.Label(
+            right,
+            text='Importe Recibido ($):',
+            bg='#ffffff',
+            font=('Segoe UI', 9),
+        )
+        self.pos_recibido_label.pack(anchor='w')
         self.pos_recibido_var = tk.StringVar(value='0')
         self.pos_recibido_var.trace_add('write', lambda *_: self._update_vuelto())
         tk.Entry(right, textvariable=self.pos_recibido_var).pack(fill='x', pady=(2, 4))
@@ -394,8 +420,18 @@ class CarloMagnoERP(BaseWindow):
             total = sum(i['subtotal'] for i in self.pos_cart) - Decimal(self.pos_desc_var.get() or '0')
             total = max(Decimal('0'), total)
             recibido = Decimal(self.pos_recibido_var.get() or '0')
-            vuelto = max(Decimal('0'), recibido - total)
-            self.pos_vuelto_lbl.config(text=f'Vuelto: ${vuelto:,.2f}')
+            medio = self.pos_pago_cb.get()
+            if medio == 'MIXTO':
+                saldo = max(Decimal('0'), total - recibido)
+                self.pos_recibido_label.config(text='Efectivo aplicado ($):')
+                self.pos_vuelto_lbl.config(text=f'A cuenta corriente: ${saldo:,.2f}')
+            elif medio == 'CTA_CTE':
+                self.pos_recibido_label.config(text='Importe recibido ($):')
+                self.pos_vuelto_lbl.config(text=f'A cuenta corriente: ${total:,.2f}')
+            else:
+                self.pos_recibido_label.config(text='Importe Recibido ($):')
+                vuelto = max(Decimal('0'), recibido - total)
+                self.pos_vuelto_lbl.config(text=f'Veuelto: ${vuelto:,.2f}')
         except Exception:
             self.pos_vuelto_lbl.config(text='Vuelto: $0.00')
 
@@ -452,13 +488,47 @@ class CarloMagnoERP(BaseWindow):
         if not self.pos_cart:
             messagebox.showwarning('POS', 'Agregá al menos un producto.')
             return
-        venta = registrar_venta_pos(
-            self.pos_cart,
-            tipo_comprobante=self.pos_tipo_cb.get(),
-            medio_pago=self.pos_pago_cb.get(),
-            descuento=Decimal(self.pos_desc_var.get() or '0'),
-            estado=estado,
-        )
+        cliente = None
+        medio_pago = self.pos_pago_cb.get()
+        if medio_pago in {'CTA_CTE', 'MIXTO'}:
+            cliente = self.pos_clientes_by_label.get(self.pos_cliente_cb.get())
+            if not cliente:
+                messagebox.showerror('POS', 'Seleccioná un cliente para cargar la venta a cuenta corriente.')
+                return
+        pagos = None
+        if medio_pago == 'MIXTO':
+            total = sum(item['subtotal'] for item in self.pos_cart) - Decimal(
+                self.pos_desc_var.get() or '0'
+            )
+            total = max(Decimal('0'), total)
+            try:
+                efectivo = Decimal(self.pos_recibido_var.get() or '0')
+            except InvalidOperation:
+                messagebox.showerror('POS', 'Ingresá un importe válido para el efectivo.')
+                return
+            if not efectivo.is_finite() or efectivo <= 0 or efectivo >= total:
+                messagebox.showerror(
+                    'POS',
+                    'En pago mixto, el efectivo debe ser mayor que cero y menor al total.',
+                )
+                return
+            pagos = [
+                {'medio_pago': 'EFECTIVO', 'monto': efectivo},
+                {'medio_pago': 'CTA_CTE', 'monto': total - efectivo},
+            ]
+        try:
+            venta = registrar_venta_pos(
+                self.pos_cart,
+                tipo_comprobante=self.pos_tipo_cb.get(),
+                medio_pago=medio_pago,
+                descuento=Decimal(self.pos_desc_var.get() or '0'),
+                cliente=cliente,
+                estado=estado,
+                pagos=pagos,
+            )
+        except (ValueError, InvalidOperation) as exc:
+            messagebox.showerror('Error al registrar venta', str(exc))
+            return
         self.pos_clear()
         self.refresh_sync_status()
         if estado == 'SUSPENDIDA':
@@ -516,6 +586,17 @@ class CarloMagnoERP(BaseWindow):
         tk.Label(bar, text='Monto ($):', bg='#ffffff').pack(side='left')
         self.gasto_monto_var = tk.StringVar()
         tk.Entry(bar, textvariable=self.gasto_monto_var, width=10).pack(side='left', padx=6)
+        tk.Label(bar, text='Rubro:', bg='#ffffff').pack(side='left')
+        self.gasto_rubros = list(
+            RubroCaja.objects.filter(tipo='EGRESO').order_by('nombre')
+        )
+        self.gasto_rubro_cb = ttk.Combobox(
+            bar,
+            values=[rubro.nombre for rubro in self.gasto_rubros],
+            state='readonly',
+            width=18,
+        )
+        self.gasto_rubro_cb.pack(side='left', padx=6)
         tk.Button(bar, text='Registrar Gasto', command=self.add_gasto,
                   bg='#dc2626', fg='white', relief='flat', padx=12, pady=4).pack(side='left', padx=6)
 
@@ -544,9 +625,26 @@ class CarloMagnoERP(BaseWindow):
         except Exception:
             messagebox.showerror('Error', 'Ingresá concepto y monto válidos.')
             return
-        MovimientoCaja.objects.create(tipo='EGRESO', concepto=concepto, monto=monto, medio_pago='EFECTIVO')
+        rubro = next(
+            (
+                rubro for rubro in self.gasto_rubros
+                if rubro.nombre == self.gasto_rubro_cb.get()
+            ),
+            None,
+        )
+        if not rubro:
+            messagebox.showerror('Error', 'Seleccioná un rubro de egreso.')
+            return
+        MovimientoCaja.objects.create(
+            tipo='EGRESO',
+            rubro=rubro,
+            concepto=concepto,
+            monto=monto,
+            medio_pago='EFECTIVO',
+        )
         self.gasto_desc_var.set('')
         self.gasto_monto_var.set('')
+        self.gasto_rubro_cb.set('')
         self.refresh_caja()
 
     # ---------------- SYNC ----------------

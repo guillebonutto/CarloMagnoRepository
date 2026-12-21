@@ -13,6 +13,18 @@ from django.conf import settings
 from django.contrib.auth.decorators import login_required
 from django.db import transaction
 
+from .erp_services import registrar_pago_pedido
+
+
+def _medio_pago_aprobado(payment):
+    return {
+        'credit_card': 'CREDITO',
+        'debit_card': 'DEBITO',
+        'prepaid_card': 'DEBITO',
+        'account_money': 'MP',
+    }.get(payment.get('payment_type_id'))
+
+
 def get_or_create_cart(request):
     """Obtiene o crea un carrito para el usuario actual"""
     if request.user.is_authenticated:
@@ -378,8 +390,10 @@ def procesar_pago_tarjeta(request):
         # Si el pago fue aprobado
         if result.get("status") == "approved":
             payment_id = str(result.get("id", ''))
+            medio_pago = _medio_pago_aprobado(result)
             if (
                 not payment_id.isdigit()
+                or not medio_pago
                 or not _pago_coincide_con_carrito(result, carrito)
             ):
                 return JsonResponse({
@@ -391,7 +405,8 @@ def procesar_pago_tarjeta(request):
                 carrito, 
                 carrito.get_total(),
                 email=data.get("payer", {}).get("email"),
-                mercadopago_id=payment_id
+                mercadopago_id=payment_id,
+                medio_pago=medio_pago,
             )
             return JsonResponse({"success": True})
         else:
@@ -422,7 +437,16 @@ def enviar_email_pedido(pedido):
         return False
 
 @transaction.atomic
-def finalizar_compra_y_crear_pedido(request, carrito, total, email=None, nombre=None, direccion=None, mercadopago_id=None):
+def finalizar_compra_y_crear_pedido(
+    request,
+    carrito,
+    total,
+    email=None,
+    nombre=None,
+    direccion=None,
+    mercadopago_id=None,
+    medio_pago='MP',
+):
     """Lógica central para convertir carrito en pedido"""
     # Si no vienen datos, intentamos sacarlos del usuario o sesión
     if not email and request.user.is_authenticated:
@@ -457,6 +481,12 @@ def finalizar_compra_y_crear_pedido(request, carrito, total, email=None, nombre=
         estado_pago='pagado',
         mercadopago_id=mercadopago_id
     )
+    if mercadopago_id:
+        registrar_pago_pedido(
+            pedido,
+            medio_pago=medio_pago,
+            external_payment_id=mercadopago_id,
+        )
 
     # Mover items del carrito al pedido
     for item in carrito_items:
@@ -494,6 +524,9 @@ def pago_exitoso(request):
         return redirect('pago_pendiente')
     if pago.get('status') != 'approved':
         return redirect('pago_fallido')
+    medio_pago = _medio_pago_aprobado(pago)
+    if not medio_pago:
+        return redirect('pago_fallido')
 
     pedido_existente = Pedido.objects.filter(
         mercadopago_id=mp_id,
@@ -506,7 +539,18 @@ def pago_exitoso(request):
             )
         except (InvalidOperation, TypeError):
             return redirect('pago_fallido')
-        if importe_pago != pedido_existente.total:
+        if (
+            importe_pago != pedido_existente.total
+            or pago.get('currency_id') != 'ARS'
+        ):
+            return redirect('pago_fallido')
+        try:
+            registrar_pago_pedido(
+                pedido_existente,
+                medio_pago=medio_pago,
+                external_payment_id=mp_id,
+            )
+        except ValueError:
             return redirect('pago_fallido')
     else:
         if (
@@ -519,6 +563,7 @@ def pago_exitoso(request):
             carrito,
             carrito.get_total(),
             mercadopago_id=mp_id,
+            medio_pago=medio_pago,
         )
     
     return render(request, 'pago_exitoso.html')

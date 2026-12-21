@@ -7,7 +7,7 @@ from django.shortcuts import redirect, render
 from django.urls import path, reverse
 from django.utils.html import format_html
 from .forms import IngresoStockPorLectorForm, ProductoForm
-from .models import Categoria, Color, CorteCalce, Estilo, Tipo, Talle, Marca, Producto, ProductoStock, Cliente, GrupoCliente, Direccion, Carrito, CarritoItem, Pedido, PedidoItem, Cupon, MetaMensual, RegistroVisita
+from .models import Categoria, Color, CorteCalce, Estilo, Tipo, Talle, Marca, Producto, ProductoStock, ProductoTalleMedida, Cliente, GrupoCliente, Direccion, Carrito, CarritoItem, Pedido, PedidoItem, Cupon, MetaMensual, RegistroVisita
 
 @admin.register(Categoria)
 class CategoriaAdmin(admin.ModelAdmin):
@@ -120,12 +120,19 @@ class ProductoStockInline(admin.TabularInline):  # ← Nombre corregido
     autocomplete_fields = ['color', 'talle']
     
 
+class ProductoTalleMedidaInline(admin.TabularInline):
+    model = ProductoTalleMedida
+    extra = 0
+    fields = ['talle', 'ancho_pecho_cm', 'largo_cm']
+    autocomplete_fields = ['talle']
+
+
 @admin.register(Producto)
 class ProductoAdmin(admin.ModelAdmin):  # ← Nombre corregido
     list_display = ['codigo', 'nombre', 'marca', 'categoria', 'corte_calce_display', 'tipo', 'precio', 'esta_activo', 'image_thumbnail', 'colores_display', 'created_at']
     list_filter = ['esta_activo', 'categoria', 'marca', 'corte_calce', 'tipo', 'stock_items__color', 'stock_items__talle', 'created_at']
     search_fields = ['codigo', 'nombre', 'descripcion', 'marca__nombre', 'corte_calce__corte', 'corte_calce__calce', 'tipo__nombre']
-    inlines = [ProductoStockInline]
+    inlines = [ProductoStockInline, ProductoTalleMedidaInline]
     form = ProductoForm
     readonly_fields = ['image_preview', 'created_at', 'updated_at']
     autocomplete_fields = ['marca', 'categoria']

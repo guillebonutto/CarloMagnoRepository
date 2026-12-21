@@ -6,6 +6,7 @@ from io import BytesIO
 from django.core.files.uploadedfile import InMemoryUploadedFile
 from django.contrib.auth.models import User
 from django.utils import timezone
+import uuid
 import sys
 
 class Categoria(models.Model):
@@ -465,6 +466,51 @@ class ProductoColor(models.Model):
         return self.nombre or f'{self.producto.nombre} - {self.color.nombre}'
 
 
+class ProductoTalleMedida(models.Model):
+    producto = models.ForeignKey(
+        Producto,
+        on_delete=models.CASCADE,
+        related_name='medidas_talle',
+        verbose_name='Producto',
+    )
+    talle = models.ForeignKey(
+        Talle,
+        on_delete=models.PROTECT,
+        related_name='medidas_producto',
+        verbose_name='Talle',
+    )
+    ancho_pecho_cm = models.DecimalField(
+        max_digits=5,
+        decimal_places=1,
+        null=True,
+        blank=True,
+        verbose_name='Ancho de pecho (cm)',
+        help_text='Medir la prenda extendida, de axila a axila.',
+    )
+    largo_cm = models.DecimalField(
+        max_digits=5,
+        decimal_places=1,
+        null=True,
+        blank=True,
+        verbose_name='Largo (cm)',
+        help_text='Desde el punto alto del hombro hasta el ruedo.',
+    )
+
+    class Meta:
+        verbose_name = 'Medida por talle'
+        verbose_name_plural = 'Medidas por talle'
+        ordering = ['talle__order', 'talle__nombre']
+        constraints = [
+            models.UniqueConstraint(
+                fields=['producto', 'talle'],
+                name='unique_producto_talle_medida',
+            ),
+        ]
+
+    def __str__(self):
+        return f'{self.producto.nombre} - {self.talle.abbreviation}'
+
+
 class GrupoCliente(models.Model):
     nombre = models.CharField(max_length=100, verbose_name='Nombre del Grupo')
     descuento = models.DecimalField(
@@ -485,6 +531,7 @@ class GrupoCliente(models.Model):
 
 
 class Cliente(models.Model):
+    external_id = models.UUIDField(default=uuid.uuid4, unique=True, editable=False)
     TRATAMIENTO_CHOICES = [
         ('SR', 'Sr.'),
         ('SRA', 'Sra.'),
@@ -741,8 +788,6 @@ class MetaMensual(models.Model):
         return f"Metas {self.mes}/{self.año}"
 
 
-import uuid
-
 class RegistroVisita(models.Model):
     fecha = models.DateField(db_index=True, verbose_name='Fecha')
     visitas = models.PositiveIntegerField(default=0, verbose_name='Cantidad de Visitas')
@@ -813,6 +858,7 @@ class Venta(models.Model):
         ('MP', 'Mercado Pago'),
         ('QR', 'QR Mercado Pago'),
         ('CTA_CTE', 'Cuenta Corriente'),
+        ('MIXTO', 'Pago dividido'),
     ]
 
     external_id = models.UUIDField(default=uuid.uuid4, unique=True, editable=False)
@@ -873,12 +919,74 @@ class VentaItem(models.Model):
 
 
 class VentaPago(models.Model):
-    """Pagos asociados a una venta (soporta pagos combinados)."""
-    venta = models.ForeignKey(Venta, related_name='pagos', on_delete=models.CASCADE)
-    medio_pago = models.CharField(max_length=20, choices=Venta.MEDIO_PAGO, default='EFECTIVO')
+    """Cobro confirmado o saldo a cuenta, con origen y movimiento de caja únicos."""
+    ESTADO_CHOICES = [
+        ('CONFIRMADO', 'Confirmado'),
+        ('PENDIENTE', 'Pendiente de cobro'),
+    ]
+
+    external_id = models.UUIDField(default=uuid.uuid4, unique=True, editable=False)
+    venta = models.ForeignKey(
+        Venta,
+        related_name='pagos',
+        on_delete=models.CASCADE,
+        null=True,
+        blank=True,
+    )
+    pedido = models.ForeignKey(
+        'Pedido',
+        related_name='pagos',
+        on_delete=models.CASCADE,
+        null=True,
+        blank=True,
+    )
+    cliente = models.ForeignKey(
+        Cliente,
+        related_name='pagos_caja',
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+    )
+    medio_pago = models.CharField(
+        max_length=20,
+        choices=[choice for choice in Venta.MEDIO_PAGO if choice[0] != 'MIXTO'],
+        default='EFECTIVO',
+    )
     monto = models.DecimalField(max_digits=12, decimal_places=2)
-    external_payment_id = models.CharField(max_length=50, blank=True, default='', db_index=True)
+    external_payment_id = models.CharField(max_length=50, blank=True, null=True)
+    estado = models.CharField(max_length=12, choices=ESTADO_CHOICES, default='PENDIENTE')
+    movimiento_caja = models.OneToOneField(
+        'MovimientoCaja',
+        related_name='pago',
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+    )
     fecha = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        constraints = [
+            models.CheckConstraint(
+                condition=(
+                    models.Q(venta__isnull=False, pedido__isnull=True, cliente__isnull=True)
+                    | models.Q(venta__isnull=True, pedido__isnull=False, cliente__isnull=True)
+                    | models.Q(venta__isnull=True, pedido__isnull=True, cliente__isnull=False)
+                ),
+                name='ventapago_requires_single_origin',
+            ),
+            models.CheckConstraint(
+                condition=(
+                    ~models.Q(estado='CONFIRMADO')
+                    | models.Q(movimiento_caja__isnull=False)
+                ),
+                name='confirmed_ventapago_requires_cash_movement',
+            ),
+            models.UniqueConstraint(
+                fields=['external_payment_id'],
+                condition=models.Q(external_payment_id__isnull=False),
+                name='unique_ventapago_provider_payment',
+            ),
+        ]
 
     def __str__(self):
         return f"{self.medio_pago}: ${self.monto}"
@@ -936,6 +1044,7 @@ class VentaPosPendienteMercadoPago(models.Model):
 
 
 class RubroCaja(models.Model):
+    external_id = models.UUIDField(default=uuid.uuid4, unique=True, editable=False)
     TIPO_CHOICES = [('INGRESO', 'Ingreso'), ('EGRESO', 'Egreso')]
     nombre = models.CharField(max_length=80)
     tipo = models.CharField(max_length=10, choices=TIPO_CHOICES, default='EGRESO')
@@ -959,6 +1068,7 @@ class MovimientoCaja(models.Model):
     external_id = models.UUIDField(default=uuid.uuid4, unique=True, editable=False)
     tipo = models.CharField(max_length=10, choices=TIPO_CHOICES)
     rubro = models.ForeignKey(RubroCaja, on_delete=models.SET_NULL, null=True, blank=True, related_name='movimientos')
+    legacy_uncategorized = models.BooleanField(default=False)
     concepto = models.CharField(max_length=160)
     monto = models.DecimalField(max_digits=12, decimal_places=2)
     medio_pago = models.CharField(max_length=20, default='EFECTIVO')
@@ -969,6 +1079,15 @@ class MovimientoCaja(models.Model):
         verbose_name = 'Movimiento de Caja'
         verbose_name_plural = 'Movimientos de Caja'
         ordering = ['-fecha']
+        constraints = [
+            models.CheckConstraint(
+                condition=(
+                    models.Q(rubro__isnull=False)
+                    | models.Q(legacy_uncategorized=True)
+                ),
+                name='cash_movement_requires_rubro',
+            ),
+        ]
 
     def __str__(self):
         return f"[{self.tipo}] {self.concepto} (${self.monto})"
@@ -1008,6 +1127,13 @@ class MovimientoCuentaCorriente(models.Model):
     external_id = models.UUIDField(null=True, blank=True, unique=True, editable=False)
     cliente = models.ForeignKey(Cliente, on_delete=models.CASCADE, related_name='movimientos_ctacte')
     venta = models.ForeignKey(Venta, on_delete=models.SET_NULL, null=True, blank=True)
+    venta_pago = models.OneToOneField(
+        VentaPago,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name='movimiento_cuenta_corriente',
+    )
     fecha = models.DateTimeField(auto_now_add=True)
     tipo = models.CharField(max_length=10, choices=TIPO_CHOICES, default='CARGO')
     concepto = models.CharField(max_length=160)

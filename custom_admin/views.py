@@ -22,12 +22,14 @@ from datetime import datetime, time, timedelta
 import unicodedata
 import json
 import math
+import uuid
 import zipfile
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from openpyxl import load_workbook
 from openpyxl.utils.exceptions import InvalidFileException
 from django.utils.dateparse import parse_date, parse_datetime
 from productos.mercado_pago_service import MercadoPagoService
+from productos.erp_services import registrar_pago_cuenta_corriente
 from productos.models import (
     DocumentoProveedor,
     DocumentoProveedorItem,
@@ -39,6 +41,7 @@ from productos.models import (
     ProductoStock,
     Proveedor,
     ReintegroMercadoPago,
+    RubroCaja,
     VentaItem,
     VentaPago,
     VencimientoProveedor,
@@ -1253,32 +1256,32 @@ def clientes_saldos(request):
             messages.error(request, 'El pago debe ser positivo y tener hasta dos decimales.')
             return redirect('clientes_saldos')
 
-        with transaction.atomic():
-            cliente = get_object_or_404(
-                Cliente.objects.select_for_update(),
-                pk=cliente_id,
+        medio_pago = request.POST.get('medio_pago', 'EFECTIVO').upper()
+        if medio_pago not in {'EFECTIVO', 'TRANSFERENCIA'}:
+            messages.error(
+                request,
+                'Este formulario solo admite efectivo o transferencia ya verificada.',
             )
-            resumen = MovimientoCuentaCorriente.objects.filter(
+            return redirect('clientes_saldos')
+        try:
+            external_id = request.POST.get('external_id', '').strip()
+            pago_external_id = uuid.UUID(external_id) if external_id else uuid.uuid4()
+            cliente = get_object_or_404(Cliente, pk=cliente_id)
+            registrar_pago_cuenta_corriente(
                 cliente=cliente,
-            ).values('tipo').annotate(total=Sum('monto'))
-            saldo = sum(
-                (row['total'] if row['tipo'] == 'CARGO' else -row['total'])
-                for row in resumen
+                monto=monto,
+                medio_pago=medio_pago,
+                concepto=request.POST.get('concepto', '').strip()
+                or 'Pago de cuenta corriente',
+                external_id=pago_external_id,
             )
-            if monto > saldo:
-                messages.error(
-                    request,
-                    f'El pago no puede superar el saldo pendiente de ${saldo:.2f}.',
-                )
-            else:
-                MovimientoCuentaCorriente.objects.create(
-                    cliente=cliente,
-                    tipo='PAGO',
-                    concepto=request.POST.get('concepto', '').strip()[:160]
-                    or 'Pago de cuenta corriente',
-                    monto=monto,
-                )
-                messages.success(request, 'Pago registrado en la cuenta corriente.')
+        except (ValueError, InvalidOperation) as exc:
+            messages.error(request, str(exc))
+            return redirect('clientes_saldos')
+        messages.success(
+            request,
+            'Pago registrado en la cuenta corriente y en caja.',
+        )
         return redirect('clientes_saldos')
 
     busqueda = request.GET.get('q', '').strip()
@@ -1300,6 +1303,7 @@ def clientes_saldos(request):
         saldos[row['cliente_id']] = saldos.get(row['cliente_id'], Decimal('0')) + saldo
     for cliente in pagina.object_list:
         cliente.saldo_actual = saldos.get(cliente.pk, Decimal('0'))
+        cliente.pago_external_id = uuid.uuid4()
 
     return render(request, 'custom_admin/clientes_saldos.html', {
         'pagina': pagina,
@@ -3536,18 +3540,32 @@ def ventas_caja(request, solo_ingresos=False):
         concepto = request.POST.get('concepto', '').strip()
         tipo = request.POST.get('tipo', '').upper()
         medio = request.POST.get('medio_pago', '').upper()
+        rubro_external_id = request.POST.get('rubro_id', '')
         try:
             monto = Decimal(request.POST.get('monto', '').replace(',', '.'))
         except (InvalidOperation, AttributeError):
             monto = Decimal('0')
-        medios_validos = {value for value, _ in Venta.MEDIO_PAGO}
+        medios_validos = {
+            value for value, _ in Venta.MEDIO_PAGO
+            if value not in {'MIXTO', 'CTA_CTE'}
+        }
+        try:
+            rubro = RubroCaja.objects.get(
+                external_id=uuid.UUID(rubro_external_id),
+                tipo=tipo,
+            )
+        except (RubroCaja.DoesNotExist, ValueError, TypeError, AttributeError):
+            rubro = None
         if tipo not in {'INGRESO', 'EGRESO'} or medio not in medios_validos:
             messages.error(request, 'El tipo o medio de pago seleccionado no es válido.')
+        elif not rubro:
+            messages.error(request, 'Seleccioná un rubro válido para el movimiento.')
         elif not concepto or monto <= 0 or monto.as_tuple().exponent < -2:
             messages.error(request, 'Ingresá un concepto y un importe positivo de hasta dos decimales.')
         else:
             MovimientoCaja.objects.create(
                 tipo=tipo,
+                rubro=rubro,
                 concepto=concepto[:160],
                 monto=monto,
                 medio_pago=medio,
@@ -3582,7 +3600,12 @@ def ventas_caja(request, solo_ingresos=False):
         'desde': desde_texto,
         'hasta': hasta_texto,
         'solo_ingresos': solo_ingresos,
-        'medios_pago': Venta.MEDIO_PAGO,
+        'medios_pago': [
+            (value, label)
+            for value, label in Venta.MEDIO_PAGO
+            if value not in {'MIXTO', 'CTA_CTE'}
+        ],
+        'rubros': RubroCaja.objects.order_by('tipo', 'nombre'),
     })
 
 

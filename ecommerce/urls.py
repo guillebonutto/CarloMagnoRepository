@@ -309,6 +309,7 @@ urlpatterns = [
     # POS web en vivo (consulta la BD principal, sin archivos SQLite locales)
     path('pos/', pos_views.pos_app, name='pos_app'),
     path('pos/api/catalogo/', pos_views.api_catalogo, name='pos_api_catalogo'),
+    path('pos/api/clientes/', pos_views.api_clientes, name='pos_api_clientes'),
     path('pos/api/resumen/', pos_views.api_resumen, name='pos_api_resumen'),
     path('pos/api/ventas/', pos_views.api_registrar_venta, name='pos_api_ventas'),
     path('pos/api/mercado-pago/tarjeta/', pos_views.api_cobrar_tarjeta_mercado_pago, name='pos_api_mp_tarjeta'),

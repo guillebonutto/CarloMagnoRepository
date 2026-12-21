@@ -107,6 +107,34 @@
                                 <label>Pago<select id="medio-pago"></select></label>
                             </div>
 
+                            <div id="pos-client-picker" class="form-stack" hidden>
+                                <label>Buscar cliente
+                                    <input type="search" id="cliente-pos-buscar" autocomplete="off"
+                                           placeholder="Apellido, nombre o email" />
+                                </label>
+                                <label>Cliente
+                                    <select id="cliente-pos"><option value="">Seleccionar cliente</option></select>
+                                </label>
+                            </div>
+
+                            <div id="pos-split-payment" class="form-stack" hidden>
+                                <label>Medio
+                                    <select id="split-medio">
+                                        <option value="EFECTIVO">Efectivo</option>
+                                        <option value="TRANSFERENCIA">Transferencia</option>
+                                        <option value="CTA_CTE">Cuenta corriente</option>
+                                    </select>
+                                </label>
+                                <label>Importe
+                                    <input type="number" id="split-monto" min="0.01" step="0.01"
+                                           placeholder="0,00" />
+                                </label>
+                                <button type="button" class="btn ghost" id="btn-add-split-payment">
+                                    Agregar pago
+                                </button>
+                                <div id="split-payment-lines" class="muted"></div>
+                            </div>
+
                             <div id="pos-card-payment-container" hidden>
                                 <p id="pos-card-payment-status" class="muted">
                                     Completá los datos de la tarjeta para confirmar el cobro.
@@ -175,6 +203,7 @@
                             <form id="form-caja" class="form-stack">
                                 <label>Tipo<select id="caja-tipo"><option value="EGRESO">Gasto / Egreso</option><option value="INGRESO">Ingreso</option></select></label>
                                 <label>Concepto<input type="text" id="caja-concepto" maxlength="160" placeholder="Ej.: Compra de insumos" required /></label>
+                                <label>Rubro<select id="caja-rubro" required></select></label>
                                 <label>Medio de pago<select id="caja-medio"></select></label>
                                 <label>Monto ($)<input type="number" id="caja-monto" min="0.01" step="0.01" placeholder="0,00" required /></label>
                                 <button type="submit" class="btn primary">Registrar en caja</button>
@@ -185,7 +214,7 @@
                             <div class="panel-head"><h2>Movimientos</h2><button type="button" class="icon-btn" id="btn-recargar-caja">⟳</button></div>
                             <div class="table-wrap">
                                 <table class="data-table" id="tabla-caja">
-                                    <thead><tr><th>Fecha</th><th>Tipo</th><th>Concepto</th><th>Medio</th><th>Monto</th></tr></thead>
+                                    <thead><tr><th>Fecha</th><th>Tipo</th><th>Concepto</th><th>Rubro</th><th>Medio</th><th>Monto</th></tr></thead>
                                     <tbody></tbody>
                                 </table>
                             </div>

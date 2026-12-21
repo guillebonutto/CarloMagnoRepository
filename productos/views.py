@@ -1,13 +1,97 @@
 import colorsys
+import re
+import unicodedata
 
 from django.conf import settings
 from django.core.cache import cache
 from django.shortcuts import render, get_object_or_404
-from .models import Producto, ProductoStock, Categoria, Color, Talle, Marca
+from .models import (
+    Producto,
+    ProductoStock,
+    ProductoTalleMedida,
+    Categoria,
+    Color,
+    Talle,
+    Marca,
+)
 from .cache_keys import (
     PRODUCT_LIST_FILTERS_CACHE_KEY,
     PRODUCT_LIST_FILTERS_CACHE_TIMEOUT,
 )
+
+CHOMBA_COLOR_IMAGE_FILES = {
+    'negro': 'negro.png',
+    'gris oscuro rayado': 'gris-oscuro-rayado.png',
+    'gris melange': 'gris-melange.png',
+    'turquesa azul marino': 'turquesa-azul-marino.png',
+    'turquesa': 'turquesa-azul-marino.png',
+    'celeste aqua': 'celeste-aqua.png',
+    'azul marino': 'azul-marino.png',
+    'azul': 'azul-marino.png',
+    'gris medio': 'gris-medio.png',
+    'gris': 'gris-medio.png',
+    'mostaza ocre': 'mostaza-ocre.png',
+    'azul francia': 'azul-francia.png',
+    'azul melange': 'azul-melange.png',
+    'celeste claro': 'celeste-claro.png',
+    'celeste': 'celeste-claro.png',
+    'lavanda lila': 'lavanda-lila.png',
+    'lavanda': 'lavanda-lila.png',
+    'lila': 'lavanda-lila.png',
+    'morado': 'lavanda-lila.png',
+    'salmon rosa pastel': 'salmon-rosa-pastel.png',
+    'salmon': 'salmon-rosa-pastel.png',
+    'rosa pastel': 'salmon-rosa-pastel.png',
+    'rosa claro pastel': 'salmon-rosa-pastel.png',
+    'verde blanco listado': 'verde-blanco-listado.png',
+    'verde con rallas blancas': 'verde-blanco-listado.png',
+    'verde con rayas blancas': 'verde-blanco-listado.png',
+    'azul oscuro': 'azul-oscuro.png',
+    'blanco': 'blanco.png',
+    'gris claro': 'gris-melange.png',
+    'beige': 'mostaza-ocre.png',
+}
+
+CHOMBA_FANTASIA_COLOR_IMAGE_FILES = {
+    'gris': 'gris-oscuro-rayado.png',
+    'verde': 'verde-blanco-listado.png',
+}
+
+
+def _chomba_color_image_file(*color_names):
+    for color_name in color_names:
+        if not color_name:
+            continue
+        normalized_name = unicodedata.normalize('NFKD', color_name)
+        normalized_name = ''.join(
+            character
+            for character in normalized_name
+            if not unicodedata.combining(character)
+        ).casefold()
+        is_fantasia = bool(re.search(r'\bfantasia\b', normalized_name))
+        normalized_name = re.split(
+            r'\bfantasia\b|[·|]', normalized_name, maxsplit=1
+        )[0]
+        normalized_name = re.sub(r'[^a-z0-9]+', ' ', normalized_name).strip()
+        image_name = (
+            CHOMBA_FANTASIA_COLOR_IMAGE_FILES.get(normalized_name)
+            if is_fantasia
+            else None
+        )
+        image_name = image_name or CHOMBA_COLOR_IMAGE_FILES.get(normalized_name)
+        if image_name:
+            return image_name
+    return None
+
+
+def _chomba_color_image(*color_names):
+    image_name = _chomba_color_image_file(*color_names)
+    return f'images/chombas/{image_name}' if image_name else None
+
+
+def _chomba_color_swatch(*color_names):
+    image_name = _chomba_color_image_file(*color_names)
+    return f'images/chombas/swatches/{image_name}' if image_name else None
 
 
 def sort_color_rainbow(color):
@@ -270,18 +354,28 @@ def producto_detail(request, producto_id):
         Producto.objects.select_related('categoria', 'marca').prefetch_related('stock_items'),
         id=producto_id
     )
-    stock_items = producto.stock_items.select_related('color', 'talle').filter(stock__gt=0)
+    stock_items = list(
+        producto.stock_items.select_related('color', 'talle').filter(stock__gt=0)
+    )
     
     # Obtener colores y talles disponibles y ordenar con la función mejorada
-    colores_disponibles = list(Color.objects.filter(productostock__producto=producto).distinct())
+    colores_por_id = {item.color_id: item.color for item in stock_items}
+    colores_disponibles = list(colores_por_id.values())
     colores_disponibles.sort(key=sort_color_rainbow)
     variantes_por_color = {
         variante.color_id: variante
         for variante in producto.variantes_color.select_related('color')
     }
+    talles_por_color = {}
+    talles_por_id = {}
+    for item in stock_items:
+        talles_por_color.setdefault(item.color_id, set()).add(str(item.talle_id))
+        talles_por_id[item.talle_id] = item.talle
+
     opciones_color = [
         {
             'color': color,
+            'talles_ids': sorted(talles_por_color[color.pk]),
             'nombre': (
                 variantes_por_color[color.pk].nombre
                 if color.pk in variantes_por_color
@@ -291,13 +385,68 @@ def producto_detail(request, producto_id):
             'imagen': (
                 variantes_por_color[color.pk].imagen
                 if color.pk in variantes_por_color
+                and variantes_por_color[color.pk].imagen
+                else None
+            ),
+            'imagen_static': (
+                _chomba_color_image(
+                    (
+                        variantes_por_color[color.pk].nombre
+                        if color.pk in variantes_por_color
+                        else ''
+                    ),
+                    color.nombre,
+                )
+                if 'chomba' in producto.nombre.casefold()
+                and (
+                    color.pk not in variantes_por_color
+                    or not variantes_por_color[color.pk].imagen
+                )
+                else None
+            ),
+            'swatch_static': (
+                _chomba_color_swatch(
+                    (
+                        variantes_por_color[color.pk].nombre
+                        if color.pk in variantes_por_color
+                        else ''
+                    ),
+                    color.nombre,
+                )
+                if 'chomba' in producto.nombre.casefold()
                 else None
             ),
         }
         for color in colores_disponibles
     ]
     
-    talles_disponibles = Talle.objects.filter(productostock__producto=producto).distinct()
+    talles_disponibles = sorted(
+        talles_por_id.values(),
+        key=lambda talle: (talle.order, talle.abbreviation),
+    )
+    medidas_por_talle = {
+        medida.talle_id: medida
+        for medida in ProductoTalleMedida.objects.filter(
+            producto=producto,
+            talle_id__in=talles_por_id,
+        )
+    }
+    talles_con_medidas = [
+        {
+            'talle': talle,
+            'ancho_pecho_cm': (
+                medidas_por_talle[talle.pk].ancho_pecho_cm
+                if talle.pk in medidas_por_talle
+                else None
+            ),
+            'largo_cm': (
+                medidas_por_talle[talle.pk].largo_cm
+                if talle.pk in medidas_por_talle
+                else None
+            ),
+        }
+        for talle in talles_disponibles
+    ]
     
     return render(request, 'producto_detail.html', {
         'producto': producto,
@@ -305,4 +454,5 @@ def producto_detail(request, producto_id):
         'colores_disponibles': colores_disponibles,
         'opciones_color': opciones_color,
         'talles_disponibles': talles_disponibles,
+        'talles_con_medidas': talles_con_medidas,
     })
